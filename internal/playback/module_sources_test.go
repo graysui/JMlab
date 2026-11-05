@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/graysui/JMlab/internal/auth"
@@ -80,8 +82,14 @@ func TestModulePlaybackHotUpdateRangeHLSAndDisable(t *testing.T) {
 			w.WriteHeader(401)
 			return
 		}
-		if r.URL.Path == "/master.m3u8" {
+		if r.URL.Path == "/master.m3u8" || r.URL.Path == "/child-playlist" {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			if r.Header.Get("Range") != "" {
+				w.Header().Set("Content-Range", "bytes 0-6/100")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte("#EXTM3U"))
+				return
+			}
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\nsegment.ts\n"))
 			return
 		}
@@ -255,6 +263,38 @@ func TestModulePlaybackHotUpdateRangeHLSAndDisable(t *testing.T) {
 	rec := get(hls.PlaybackURL, "")
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), upstream.URL) || !strings.Contains(rec.Body.String(), "resource=") {
 		t.Fatalf("HLS not rewritten: %d %s", rec.Code, rec.Body.String())
+	}
+	// Players commonly probe manifests with bytes=0-. A rewritten manifest
+	// must be complete, with its own length rather than upstream byte offsets.
+	for _, rangeHeader := range []string{"bytes=0-", "bytes=1-6"} {
+		rec := get(hls.PlaybackURL, rangeHeader)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "#EXTINF:4,") || rec.Header().Get("Content-Range") != "" || rec.Header().Get("Content-Length") != strconv.Itoa(rec.Body.Len()) {
+			t.Fatalf("ranged manifest is incomplete: %d %v", rec.Code, rec.Header())
+		}
+	}
+	childToken, err := s.encodeResourceToken(hls.Source.ID, item.ID, user.ID, upstream.URL+"/child-playlist", time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	childURL := s.resourceURL(item.ID, hls.Source.ID, childToken)
+	if rec := get(childURL, "bytes=0-6"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "#EXTINF:4,") {
+		t.Fatalf("extensionless child manifest not refetched: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, target := range []string{hls.PlaybackURL, childURL} {
+		req := httptest.NewRequest(http.MethodHead, target, nil)
+		req.Header.Set("Range", "bytes=0-")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 || rec.Header().Get("Content-Length") == "" || rec.Header().Get("Content-Range") != "" {
+			t.Fatalf("HEAD manifest: %d %v", rec.Code, rec.Header())
+		}
+	}
+	segmentToken, err := s.encodeResourceToken(hls.Source.ID, item.ID, user.ID, upstream.URL+"/segment.ts", time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(s.resourceURL(item.ID, hls.Source.ID, segmentToken), "bytes=0-2"); rec.Code != http.StatusPartialContent || rec.Body.String() != "abc" {
+		t.Fatal("segment Range support lost", rec.Code)
 	}
 	if err := registry.SetStatus(manifest.ID, module.StatusDisabled, ""); err != nil {
 		t.Fatal(err)

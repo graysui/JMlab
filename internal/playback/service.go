@@ -273,6 +273,7 @@ func (s *Service) RegisterProtocolRoutes(router chi.Router) {
 	router.With(s.auth.TryAuth).Get("/Videos/{itemID}/stream", s.stream)
 	router.With(s.auth.TryAuth).Head("/Videos/{itemID}/stream", s.stream)
 	router.With(s.auth.TryAuth).Get("/Videos/{itemID}/master.m3u8", s.masterPlaylist)
+	router.With(s.auth.TryAuth).Head("/Videos/{itemID}/master.m3u8", s.masterPlaylist)
 	protected := router.With(s.auth.RequireAuth)
 	protected.Get("/Items/{itemID}/PlaybackInfo", s.playbackInfo)
 	protected.Post("/Items/{itemID}/PlaybackInfo", s.playbackInfo)
@@ -1536,10 +1537,33 @@ func (s *Service) proxyResource(w http.ResponseWriter, r *http.Request, source s
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 
-	response, err := s.fetchStream(r.Context(), r, source, target)
+	// Rewriting changes playlist byte offsets. Fetch the complete representation
+	// even when native players probe it with Range or HEAD.
+	fullPlaylistRequest := func() *http.Request {
+		request := r.Clone(r.Context())
+		request.Method = http.MethodGet
+		request.Header.Del("Range")
+		request.Header.Del("If-Range")
+		return request
+	}
+	upstreamRequest := r
+	if source.Protocol == "hls" && (forcePlaylist || strings.HasSuffix(strings.ToLower(strings.Split(target, "?")[0]), ".m3u8")) {
+		upstreamRequest = fullPlaylistRequest()
+	}
+	response, err := s.fetchStream(r.Context(), upstreamRequest, source, target)
 	if err != nil {
 		s.sourceError(w, r, err)
 		return
+	}
+	// Some child playlist URLs have no extension. If Content-Type identifies
+	// one after a ranged/HEAD request, refetch it before parsing or rewriting.
+	if upstreamRequest == r && source.Protocol == "hls" && strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "mpegurl") && (response.StatusCode == http.StatusPartialContent || r.Method == http.MethodHead) {
+		response.Body.Close()
+		response, err = s.fetchStream(r.Context(), fullPlaylistRequest(), source, target)
+		if err != nil {
+			s.sourceError(w, r, err)
+			return
+		}
 	}
 	defer response.Body.Close()
 	contentType := response.Header.Get("Content-Type")
@@ -1548,7 +1572,11 @@ func (s *Service) proxyResource(w http.ResponseWriter, r *http.Request, source s
 		playlistURL = response.Request.URL.String()
 	}
 	isPlaylist := source.Protocol == "hls" && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && (forcePlaylist || strings.Contains(strings.ToLower(contentType), "mpegurl") || strings.HasSuffix(strings.ToLower(strings.Split(playlistURL, "?")[0]), ".m3u8"))
-	if isPlaylist && r.Method != http.MethodHead {
+	if isPlaylist {
+		if response.StatusCode == http.StatusPartialContent {
+			s.sourceError(w, r, errors.New("上游未返回完整 HLS 清单"))
+			return
+		}
 		body, readErr := readPlaylist(response.Body)
 		if readErr != nil {
 			s.sourceError(w, r, readErr)
@@ -1559,14 +1587,15 @@ func (s *Service) proxyResource(w http.ResponseWriter, r *http.Request, source s
 			s.sourceError(w, r, rewriteErr)
 			return
 		}
-		if contentType == "" {
-			contentType = "application/vnd.apple.mpegurl"
-		}
-		w.Header().Set("Content-Type", contentType)
-		w.Header().Del("Content-Length")
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Header().Set("Content-Length", strconv.Itoa(len(rewritten)))
+		w.Header().Set("Accept-Ranges", "none")
+		w.Header().Del("Content-Range")
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(rewritten)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(rewritten)
+		}
 		return
 	}
 	if response.StatusCode >= http.StatusBadRequest {

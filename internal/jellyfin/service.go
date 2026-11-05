@@ -153,10 +153,10 @@ func (s *Service) RegisterProtocolRoutes(router chi.Router) {
 	router.Get("/Environment/DefaultDirectoryBrowser", s.defaultDirectoryBrowser)
 	router.Post("/Users/AuthenticateByName", s.authenticateByName)
 
-	router.With(s.authService.RequireAuth).Get("/Items/{itemID}/Images/{imageType}", s.image)
-	router.With(s.authService.RequireAuth).Head("/Items/{itemID}/Images/{imageType}", s.image)
-	router.With(s.authService.RequireAuth).Get("/Items/{itemID}/Images/{imageType}/{imageIndex}", s.image)
-	router.With(s.authService.RequireAuth).Head("/Items/{itemID}/Images/{imageType}/{imageIndex}", s.image)
+	router.With(s.authService.RequireImageAuth).Get("/Items/{itemID}/Images/{imageType}", s.image)
+	router.With(s.authService.RequireImageAuth).Head("/Items/{itemID}/Images/{imageType}", s.image)
+	router.With(s.authService.RequireImageAuth).Get("/Items/{itemID}/Images/{imageType}/{imageIndex}", s.image)
+	router.With(s.authService.RequireImageAuth).Head("/Items/{itemID}/Images/{imageType}/{imageIndex}", s.image)
 
 	protected := router.With(s.authService.RequireAuth)
 	protected.Get("/Users", s.listUsers)
@@ -171,6 +171,7 @@ func (s *Service) RegisterProtocolRoutes(router chi.Router) {
 	protected.Post("/Sessions/Logout", s.logout)
 	protected.Get("/Items/Counts", s.itemCounts)
 	protected.Get("/Items", s.items)
+	protected.Get("/Shows/NextUp", s.nextUp)
 	protected.Get("/Shows/{itemID}/Seasons", s.showChildren)
 	protected.Get("/Shows/{itemID}/Episodes", s.showChildren)
 	protected.Get("/Users/{userID}/Items", s.items)
@@ -367,7 +368,7 @@ LEFT JOIN media_items vi ON vi.id = li.item_id AND (` + visibility + `) WHERE vl
 			Overview:                overview,
 			IsFolder:                true,
 			LocationType:            "Virtual",
-			ImageTags:               map[string]string{"Primary": "1"},
+			ImageTags:               map[string]string{"Primary": s.authService.ImageTag(r.Context(), id, "Primary", "1")},
 			PrimaryImageAspectRatio: &aspectRatio,
 		})
 	}
@@ -459,12 +460,17 @@ func (s *Service) toBaseItem(ctx context.Context, item catalog.Item, userID stri
 	userData := toJellyfinUserData(state)
 	aspectRatio := 0.7
 	mediaSources := s.itemMediaSources(ctx, item)
+	images := s.imageTags(ctx, item.ID)
+	var backdrops []string
+	if tag := images["Backdrop"]; tag != "" {
+		backdrops = []string{tag}
+	}
 	result := []BaseItemDto{{
 		Name: item.Title, OriginalTitle: item.OriginalTitle, ServerId: serverID, Id: item.ID,
 		Etag: item.UpdatedAt, DateCreated: item.CreatedAt, SortName: item.Title,
 		PremiereDate: item.ReleaseDate, CommunityRating: item.SourceRating, ProductionYear: item.Year,
 		Overview: item.Overview, Genres: genres, Tags: tags, People: people, Studios: studios,
-		ProviderIds: providers, ImageTags: s.imageTags(ctx, item.ID), Type: mediaType(item.ItemType), MediaType: "Video",
+		ProviderIds: providers, ImageTags: images, BackdropImageTags: backdrops, Type: mediaType(item.ItemType), MediaType: "Video",
 		ParentId: item.ParentID, IndexNumber: item.IndexNumber, IsFolder: item.ItemType == "series" || item.ItemType == "season",
 		RunTimeTicks: runtimeTicks, UserData: &userData,
 		PrimaryImageAspectRatio: &aspectRatio,
@@ -497,7 +503,7 @@ func (s *Service) itemMediaSources(ctx context.Context, item catalog.Item) []map
 func (s *Service) imageTags(ctx context.Context, itemID string) map[string]string {
 	rows, err := s.db.DB().QueryContext(ctx, s.db.Rebind("SELECT image_type, id FROM item_images WHERE item_id = ? AND status != 'error' ORDER BY sort_order"), itemID)
 	if err != nil {
-		return map[string]string{"Primary": "1"}
+		return map[string]string{"Primary": s.authService.ImageTag(ctx, itemID, "Primary", "1")}
 	}
 	defer rows.Close()
 	result := map[string]string{}
@@ -520,6 +526,9 @@ func (s *Service) imageTags(ctx context.Context, itemID string) map[string]strin
 		} else {
 			result["Primary"] = "1"
 		}
+	}
+	for kind, version := range result {
+		result[kind] = s.authService.ImageTag(ctx, itemID, kind, version)
 	}
 	return result
 }
@@ -790,6 +799,12 @@ func (s *Service) batchBaseItems(ctx context.Context, ids []string, userID strin
 			} else {
 				bdTags = []string{"1"}
 			}
+		}
+		for kind, version := range imgTags {
+			imgTags[kind] = s.authService.ImageTag(ctx, id, kind, version)
+		}
+		for index, version := range bdTags {
+			bdTags[index] = s.authService.ImageTag(ctx, id, "Backdrop", version)
 		}
 
 		result = append(result, BaseItemDto{

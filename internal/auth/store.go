@@ -317,11 +317,16 @@ func (s *Store) CreateSession(ctx context.Context, user User, clientName, device
 }
 
 func (s *Store) GetSession(ctx context.Context, token string) (Session, error) {
+	return s.getSession(ctx, "s.token_hash", hashToken(token))
+}
+
+// column is an internal constant, never request input.
+func (s *Store) getSession(ctx context.Context, column, value string) (Session, error) {
 	var session Session
 	var user User
 	var isAdmin int
 	var expires string
-	err := s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT s.id, s.user_id, s.client_name, s.device_id, s.expires_at, u.username, u.display_name, u.status, u.is_admin, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?"), hashToken(token), time.Now().UTC().Format(time.RFC3339Nano)).Scan(&session.ID, &user.ID, &session.ClientName, &session.DeviceID, &expires, &user.Username, &user.DisplayName, &user.Status, &isAdmin, &user.CreatedAt)
+	err := s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT s.id, s.user_id, s.client_name, s.device_id, s.expires_at, u.username, u.display_name, u.status, u.is_admin, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE "+column+" = ? AND s.revoked_at IS NULL AND s.expires_at > ?"), value, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&session.ID, &user.ID, &session.ClientName, &session.DeviceID, &expires, &user.Username, &user.DisplayName, &user.Status, &isAdmin, &user.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrInvalidCredentials
 	}

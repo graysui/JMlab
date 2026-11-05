@@ -950,6 +950,7 @@ paths:
       tags: [Playback]
       operationId: getMasterPlaylist
       summary: 获取重写后的 HLS 主播放列表
+      description: 清单资源地址经重写后始终完整返回，忽略客户端 Range，以 200 和改写后的 Content-Length 响应；视频分片仍支持 Range。
       security: [{ bearerAuth: [] }, { playbackLink: [] }, { resourceLink: [] }]
       parameters:
         - { name: itemId, in: path, required: true, schema: { type: string } }
@@ -969,6 +970,21 @@ paths:
           description: 没有播放权限
         '502':
           description: 上游播放列表不可用
+    head:
+      tags: [Playback]
+      operationId: headMasterPlaylist
+      summary: 读取重写后的 HLS 清单响应头
+      description: 获取完整上游清单并改写，返回改写后长度且不返回响应体；忽略 Range。
+      security: [{ bearerAuth: [] }, { playbackLink: [] }, { resourceLink: [] }]
+      parameters:
+        - { name: itemId, in: path, required: true, schema: { type: string } }
+        - { name: sourceId, in: query, required: false, schema: { type: string } }
+        - { name: token, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: 完整清单的响应头 }
+        '401': { description: 未登录 }
+        '403': { description: 没有播放权限 }
+        '502': { description: 上游播放列表不可用 }
   /System/Info:
     get:
       tags: [Jellyfin]
@@ -1058,6 +1074,50 @@ paths:
           content:
             application/json:
               schema: { type: array, items: { $ref: '#/components/schemas/JellyfinBaseItem' } }
+  /Shows/NextUp:
+    get:
+      tags: [Jellyfin]
+      operationId: jellyfinNextUp
+      summary: 获取已开始剧集的下一集
+      description: 返回当前用户已开始观看的可见剧集中首个未看完的常规季单集；新账号返回空数组。UserId 只能是当前用户。
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: UserId, in: query, schema: { type: string } }
+        - { name: SeriesId, in: query, schema: { type: string } }
+        - { name: ParentId, in: query, description: 媒体库 ID, schema: { type: string } }
+        - { name: StartIndex, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: Limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        '200':
+          description: 按最近观看时间排序的待播剧集
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JellyfinQueryResult' }
+        '401': { description: 需要登录 }
+        '403': { description: 不能读取其他用户的待播剧集 }
+  /Items/{itemId}/Images/{imageType}:
+    parameters:
+      - { name: itemId, in: path, required: true, schema: { type: string } }
+      - { name: imageType, in: path, required: true, schema: { type: string } }
+      - { name: tag, in: query, description: 当前登录会话取得的 ImageTags 签名，仅授权此媒体和图片类型，最长 24 小时有效, schema: { type: string } }
+    get:
+      tags: [Jellyfin, Images]
+      operationId: jellyfinImage
+      description: 支持正常会话认证，或使用 tag 签名；均会重新检查会话和媒体可见性。
+      security: [{ bearerAuth: [] }, {}]
+      responses:
+        '200': { description: 图片数据 }
+        '401': { description: 会话或图片签名无效 }
+        '404': { description: 图片所属媒体或媒体库不可见 }
+    head:
+      tags: [Jellyfin, Images]
+      operationId: jellyfinImageHead
+      description: 与 GET 使用相同的会话和图片签名权限检查。
+      security: [{ bearerAuth: [] }, {}]
+      responses:
+        '200': { description: 图片响应头 }
+        '401': { description: 会话或图片签名无效 }
+        '404': { description: 图片所属媒体或媒体库不可见 }
   /Shows/{itemId}/Seasons:
     get:
       tags: [Jellyfin]
