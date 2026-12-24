@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/graysui/JMlab/internal/auth"
 	"github.com/graysui/JMlab/internal/module"
 	"net/http"
@@ -147,7 +148,25 @@ func (s *Service) generateModuleRanking(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, 400, "RANKING_CREATE_FAILED", err.Error())
 		return
 	}
-	s.audit(r.Context(), principal.User.ID, "generate_module_ranking", "module", id, "", "{}")
+	rankingName := input.RankingType
+	periodLabel := rankingPeriodLabel(input.Period)
+	if def, ok := entry.Manifest.Ranking(input.RankingType, input.Period); ok {
+		if strings.TrimSpace(def.Name) != "" {
+			rankingName = def.Name
+		}
+		for _, per := range def.Periods {
+			if per.Value == input.Period && strings.TrimSpace(per.Label) != "" {
+				periodLabel = per.Label
+			}
+		}
+	}
+	s.auditWithResult(r.Context(), principal.User.ID, "generate_module_ranking", "module", id, middleware.GetReqID(r.Context()), "success", map[string]any{
+		"moduleName":  entry.Manifest.Name,
+		"rankingName": rankingName,
+		"periodLabel": periodLabel,
+		"taskId":      taskID,
+		"reused":      reused,
+	})
 	writeJSON(w, 202, map[string]any{"taskId": taskID, "status": "queued", "reused": reused})
 }
 
@@ -225,7 +244,15 @@ func (s *Service) processModuleRankingTask(ctx context.Context, task taskRecord,
 		}
 		snapshot, err := entry.MetadataInstance.GetRankings(callCtx, payload.RankingType, payload.Period, page)
 		if err != nil {
-			s.failTask(ctx, task, errors.New("模块榜单获取失败"), "RANKING_FETCH_FAILED")
+			errText := "模块榜单获取失败"
+			if detailMsg := module.ErrorMessage(err); detailMsg != "" {
+				errText = detailMsg
+			}
+			if module.IsBusinessError(err) {
+				s.failTaskImmediately(ctx, task, errors.New(errText), "RANKING_FETCH_FAILED")
+			} else {
+				s.failTask(ctx, task, errors.New(errText), "RANKING_FETCH_FAILED")
+			}
 			return
 		}
 		if snapshot.RankingType != "" && snapshot.RankingType != payload.RankingType || snapshot.Period != "" && snapshot.Period != payload.Period || len(snapshot.Items) > 250 {
@@ -267,13 +294,23 @@ func (s *Service) processModuleRankingTask(ctx context.Context, task taskRecord,
 	}
 	prepared := []ranked{}
 	ranks := map[int]bool{}
+	createdCount := 0
+	updatedCount := 0
 	for i, summary := range summaries {
 		if s.taskWasCancelled(ctx, task.ID, task.AttemptNumber) {
 			return
 		}
 		detail, err := entry.MetadataInstance.GetDetail(callCtx, summary.SourceID, summary.ProviderIDs)
 		if err != nil {
-			s.failTask(ctx, task, errors.New("榜单详情获取失败，保留上次快照"), "SOURCE_FETCH_FAILED")
+			errText := "榜单详情获取失败，保留上次快照"
+			if detailMsg := module.ErrorMessage(err); detailMsg != "" {
+				errText = "榜单详情获取失败：" + detailMsg
+			}
+			if module.IsBusinessError(err) {
+				s.failTaskImmediately(ctx, task, errors.New(errText), "SOURCE_FETCH_FAILED")
+			} else {
+				s.failTask(ctx, task, errors.New(errText), "SOURCE_FETCH_FAILED")
+			}
 			return
 		}
 		current, ok := s.modules.Get(payload.ModuleID)
@@ -285,10 +322,15 @@ func (s *Service) processModuleRankingTask(ctx context.Context, task taskRecord,
 			s.failTask(ctx, task, errors.New("榜单内容身份或类型不匹配"), "INVALID_RANKING_SOURCE")
 			return
 		}
-		item, _, err := s.saveModuleMedia(ctx, payload.ModuleID, detail, "", nil)
+		item, created, err := s.saveModuleMedia(ctx, payload.ModuleID, detail, "", nil)
 		if err != nil {
 			s.failTask(ctx, task, err, "CATALOG_UPDATE_FAILED")
 			return
+		}
+		if created {
+			createdCount++
+		} else {
+			updatedCount++
 		}
 		rank := summary.Rank
 		if rank == 0 {
@@ -332,7 +374,24 @@ func (s *Service) processModuleRankingTask(ctx context.Context, task taskRecord,
 		return
 	}
 	s.releaseRankingLock(ctx, task.ID)
-	s.succeedTask(ctx, task)
+	periodLabel := payload.Period
+	for _, option := range def.Periods {
+		if option.Value == payload.Period && strings.TrimSpace(option.Label) != "" {
+			periodLabel = option.Label
+			break
+		}
+	}
+	s.succeedTaskWithMeta(ctx, task, map[string]any{
+		"moduleId":    payload.ModuleID,
+		"moduleName":  entry.Manifest.Name,
+		"rankingType": payload.RankingType,
+		"rankingName": def.Name,
+		"period":      payload.Period,
+		"periodLabel": periodLabel,
+		"itemCount":   len(prepared),
+		"created":     createdCount,
+		"updated":     updatedCount,
+	})
 }
 
 func containsItemType(types []module.ItemType, kind module.ItemType) bool {
@@ -402,6 +461,15 @@ func (s *Service) saveModuleRankingSchedule(w http.ResponseWriter, r *http.Reque
 	}
 	stored, _ := s.moduleRankingSchedule(r.Context(), id)
 	cfg.LastRunAt = stored.LastRunAt
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		s.auditWithResult(r.Context(), principal.User.ID, "update_module_ranking_schedule", "module", id, middleware.GetReqID(r.Context()), "success", map[string]any{
+			"moduleName":    entry.Manifest.Name,
+			"enabled":       cfg.Enabled,
+			"updateTime":    cfg.UpdateTime,
+			"intervalHours": cfg.IntervalHours,
+			"targetCount":   len(cfg.Targets),
+		})
+	}
 	writeJSON(w, 200, cfg)
 }
 

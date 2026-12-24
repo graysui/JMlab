@@ -387,7 +387,14 @@ func (s *Store) SavePreferences(ctx context.Context, userID string, preferences 
 }
 
 func (s *Store) Audit(ctx context.Context, actorUserID, action, resourceType, resourceID, requestID, result, metadata string) {
-	_, _ = s.db.DB().ExecContext(ctx, s.db.Rebind("INSERT INTO audit_logs (id, actor_user_id, action, resource_type, resource_id, request_id, result, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"), newID("aud"), actorUserID, action, resourceType, resourceID, requestID, result, metadata, time.Now().UTC().Format(time.RFC3339Nano))
+	var actor any
+	if strings.TrimSpace(actorUserID) != "" {
+		actor = actorUserID
+	}
+	if strings.TrimSpace(metadata) == "" {
+		metadata = "{}"
+	}
+	_, _ = s.db.DB().ExecContext(ctx, s.db.Rebind("INSERT INTO audit_logs (id, actor_user_id, action, resource_type, resource_id, request_id, result, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"), newID("aud"), actor, action, resourceType, resourceID, requestID, result, metadata, time.Now().UTC().Format(time.RFC3339Nano))
 }
 
 func (s *Store) SetLibraryPermissions(ctx context.Context, userID string, permissions []LibraryPermission) error {

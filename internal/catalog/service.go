@@ -295,7 +295,13 @@ func (s *Service) createLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusConflict, "LIBRARY_CREATE_FAILED", "创建媒体库失败")
 		return
 	}
-	s.audit(r.Context(), principal.User.ID, "create_library", "library", id, middleware.GetReqID(r.Context()), "{}")
+	s.auditWithResult(r.Context(), principal.User.ID, "create_library", "library", id, middleware.GetReqID(r.Context()), "success", map[string]any{
+		"name":     strings.TrimSpace(input.Name),
+		"itemType": itemType,
+		"isPublic": public,
+		"isAdult":  adult,
+		"enabled":  enabled,
+	})
 	if err := s.SyncLibraryMemberships(r.Context(), id, ""); err != nil {
 		writeError(w, r, 500, "LIBRARY_MEMBERSHIP_FAILED", "媒体库已保存，暂时无法更新内容范围，请重新保存")
 		return
@@ -410,7 +416,6 @@ func (s *Service) updateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "媒体库不存在")
 		return
 	}
-	s.audit(r.Context(), principal.User.ID, "update_library", "library", chi.URLParam(r, "libraryID"), middleware.GetReqID(r.Context()), "{}")
 	if err := s.SyncLibraryMemberships(r.Context(), chi.URLParam(r, "libraryID"), ""); err != nil {
 		writeError(w, r, 500, "LIBRARY_MEMBERSHIP_FAILED", "媒体库已保存，暂时无法更新内容范围，请重新保存")
 		return
@@ -420,12 +425,20 @@ func (s *Service) updateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "LIBRARY_READ_FAILED", "读取更新后的媒体库失败")
 		return
 	}
+	s.auditWithResult(r.Context(), principal.User.ID, "update_library", "library", chi.URLParam(r, "libraryID"), middleware.GetReqID(r.Context()), "success", map[string]any{
+		"name":     updated.Name,
+		"itemType": updated.ItemType,
+		"isPublic": updated.IsPublic,
+		"enabled":  updated.Enabled,
+	})
 	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Service) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFromContext(r.Context())
 	libraryID := chi.URLParam(r, "libraryID")
+	var libraryName string
+	_ = s.db.DB().QueryRowContext(r.Context(), s.db.Rebind("SELECT name FROM virtual_libraries WHERE id = ?"), libraryID).Scan(&libraryName)
 	result, err := s.db.DB().ExecContext(r.Context(), s.db.Rebind("DELETE FROM virtual_libraries WHERE id = ?"), libraryID)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "LIBRARY_DELETE_FAILED", "删除媒体库失败")
@@ -436,7 +449,7 @@ func (s *Service) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "媒体库不存在")
 		return
 	}
-	s.audit(r.Context(), principal.User.ID, "delete_library", "library", libraryID, middleware.GetReqID(r.Context()), "{}")
+	s.auditWithResult(r.Context(), principal.User.ID, "delete_library", "library", libraryID, middleware.GetReqID(r.Context()), "success", map[string]any{"name": strings.TrimSpace(libraryName)})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -1054,7 +1067,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 	}
 	item, _ := s.getByID(r.Context(), itemID, principal.User.ID, true)
 	s.emitMedia(r.Context(), itemID, false)
-	s.audit(r.Context(), principal.User.ID, "update_item", "virtual_item", itemID, middleware.GetReqID(r.Context()), "{}")
+	s.auditWithResult(r.Context(), principal.User.ID, "update_item", "virtual_item", itemID, middleware.GetReqID(r.Context()), "success", map[string]any{"title": item.Title})
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -1073,7 +1086,7 @@ func (s *Service) sync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusConflict, "TASK_CREATE_FAILED", "同步任务创建失败")
 		return
 	}
-	s.audit(r.Context(), principal.User.ID, "sync_item", "virtual_item", itemID, middleware.GetReqID(r.Context()), "{}")
+	s.auditWithResult(r.Context(), principal.User.ID, "sync_item", "virtual_item", itemID, middleware.GetReqID(r.Context()), "success", map[string]any{"taskId": taskID})
 	writeJSON(w, http.StatusAccepted, map[string]string{"taskId": taskID, "status": "queued"})
 }
 
@@ -1097,7 +1110,7 @@ func (s *Service) lockFields(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.audit(r.Context(), principal.User.ID, "lock_item_fields", "virtual_item", itemID, middleware.GetReqID(r.Context()), "{}")
+	s.auditWithResult(r.Context(), principal.User.ID, "lock_item_fields", "virtual_item", itemID, middleware.GetReqID(r.Context()), "success", map[string]any{"lockedFields": input.Fields})
 	writeJSON(w, http.StatusOK, map[string]any{"itemId": itemID, "lockedFields": input.Fields})
 }
 

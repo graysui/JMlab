@@ -219,3 +219,46 @@ func TestHealthIgnoresOldClientCancellationAndRetainsReloadErrors(t *testing.T) 
 		t.Fatal("health success hid failed hot update", current)
 	}
 }
+
+func TestBusinessError424PreservesMessageWithoutTrippingCircuit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/caps" {
+			_, _ = w.Write([]byte(`{"supportedTypes":["movie"],"supportsSearch":true,"supportsRankings":true}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusFailedDependency)
+		_, _ = w.Write([]byte(`{"error":{"message":"上游需要登录账号，请在模块设置中登录后重试"}}`))
+	}))
+	defer srv.Close()
+
+	manifest := &Manifest{
+		ID:                 "biz-424-module",
+		Name:               "业务前置测试模块",
+		Version:            "1.0.0",
+		Type:               TypeMetadata,
+		SupportedItemTypes: []ItemType{ItemMovie},
+		Transport:          TransportConfig{Type: "http", URL: srv.URL},
+	}
+	client, err := NewHTTPModuleClient(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		_, callErr := client.GetRankings(ctx, "censored", "daily", 1)
+		if callErr == nil {
+			t.Fatal("expected 424 error")
+		}
+		if !IsBusinessError(callErr) {
+			t.Fatalf("expected IsBusinessError=true, got false: %v", callErr)
+		}
+		if got := ErrorMessage(callErr); got != "上游需要登录账号，请在模块设置中登录后重试" {
+			t.Fatalf("unexpected ErrorMessage: %q", got)
+		}
+	}
+	health := client.Health()
+	if health.ConsecutiveFailures != 0 || health.State == "open" {
+		t.Fatalf("424 business error must not trip circuit breaker: %+v", health)
+	}
+}

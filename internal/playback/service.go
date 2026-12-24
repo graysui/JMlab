@@ -44,16 +44,20 @@ const (
 )
 
 type Service struct {
-	db          *repository.Database
-	auth        *auth.Service
-	catalog     *catalog.Service
-	modules     *module.Registry
-	discoveryMu sync.Mutex
-	discoveries map[string]*discoveryFlight
-	moduleCalls chan struct{}
-	masterKey   []byte
-	publicURL   string
-	httpClient  *http.Client
+	db               *repository.Database
+	auth             *auth.Service
+	catalog          *catalog.Service
+	modules          *module.Registry
+	discoveryMu      sync.Mutex
+	discoveries      map[string]*discoveryFlight
+	moduleCalls      chan struct{}
+	discoveryRetries map[string]*discoveryRetry
+	retryWorkers     int
+	masterKey        []byte
+	publicURL        string
+	httpClient       *http.Client
+	auditMu          sync.Mutex
+	auditCooldown    map[string]time.Time
 }
 
 type sourceRecord struct {
@@ -912,6 +916,7 @@ func (s *Service) resolveSource(w http.ResponseWriter, r *http.Request) {
 	}
 	selection, err := s.selectAndResolve(r.Context(), item, principal.User, options)
 	if err != nil {
+		s.reportSelectionError(r, principal.User.ID, item.ID, options.SourceID, err)
 		s.writeSelectionError(w, r, err)
 		return
 	}
@@ -1035,6 +1040,7 @@ func (s *Service) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	selection, err := s.selectAndResolve(r.Context(), item, principal.User, options)
 	if err != nil {
+		s.reportSelectionError(r, principal.User.ID, item.ID, options.SourceID, err)
 		s.writeSelectionError(w, r, err)
 		return
 	}
@@ -1862,9 +1868,70 @@ func (s *Service) itemForAdmin(ctx context.Context, itemID string) (provider.Ite
 	return item, err
 }
 
-func (s *Service) audit(ctx context.Context, actor, action, resource, resourceID, requestID string, metadata map[string]any) {
+func (s *Service) auditWithResult(ctx context.Context, actor, action, resource, resourceID, requestID, result string, metadata map[string]any) {
 	encoded, _ := json.Marshal(metadata)
-	_, _ = s.db.DB().ExecContext(ctx, s.db.Rebind("INSERT INTO audit_logs (id, actor_user_id, action, resource_type, resource_id, request_id, result, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 'success', ?, ?)"), newID("aud"), actor, action, resource, resourceID, requestID, string(encoded), time.Now().UTC().Format(time.RFC3339Nano))
+	if strings.TrimSpace(result) == "" {
+		result = "success"
+	}
+	var actorParam any
+	if strings.TrimSpace(actor) != "" {
+		actorParam = actor
+	}
+	_, _ = s.db.DB().ExecContext(ctx, s.db.Rebind("INSERT INTO audit_logs (id, actor_user_id, action, resource_type, resource_id, request_id, result, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"), newID("aud"), actorParam, action, resource, resourceID, requestID, result, string(encoded), time.Now().UTC().Format(time.RFC3339Nano))
+}
+
+func (s *Service) audit(ctx context.Context, actor, action, resource, resourceID, requestID string, metadata map[string]any) {
+	s.auditWithResult(ctx, actor, action, resource, resourceID, requestID, "success", metadata)
+}
+
+func (s *Service) reportSelectionError(r *http.Request, userID, itemID, sourceID string, err error) {
+	if err == nil || strings.Contains(err.Error(), "需要登录") || strings.Contains(err.Error(), "作品不可见") || strings.Contains(err.Error(), "播放权限") {
+		return
+	}
+	s.recordPlaybackError(r.Context(), userID, itemID, sourceID, "选源解析", middleware.GetReqID(r.Context()), err)
+}
+
+func (s *Service) recordPlaybackError(ctx context.Context, userID, itemID, sourceID, stage, requestID string, err error) {
+	if err == nil {
+		return
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		msg = "未知播放异常"
+	}
+	cooldownKey := itemID + "|" + sourceID + "|" + stage + "|" + msg
+	now := time.Now()
+	s.auditMu.Lock()
+	if s.auditCooldown == nil {
+		s.auditCooldown = make(map[string]time.Time)
+	}
+	if prev, ok := s.auditCooldown[cooldownKey]; ok && now.Sub(prev) < 30*time.Second {
+		s.auditMu.Unlock()
+		return
+	}
+	s.auditCooldown[cooldownKey] = now
+	if len(s.auditCooldown) > 256 {
+		for k, ts := range s.auditCooldown {
+			if now.Sub(ts) > 2*time.Minute {
+				delete(s.auditCooldown, k)
+			}
+		}
+	}
+	s.auditMu.Unlock()
+
+	var itemCode, itemTitle string
+	if itemID != "" {
+		_ = s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT COALESCE(code, ''), COALESCE(title, '') FROM media_items WHERE id = ?"), itemID).Scan(&itemCode, &itemTitle)
+	}
+	meta := map[string]any{
+		"itemId":       itemID,
+		"itemCode":     strings.TrimSpace(itemCode),
+		"itemTitle":    strings.TrimSpace(itemTitle),
+		"sourceId":     sourceID,
+		"stage":        stage,
+		"errorMessage": msg,
+	}
+	s.auditWithResult(ctx, userID, "playback_failed", "media_item", itemID, requestID, "failed", meta)
 }
 
 func (s *Service) itemExists(ctx context.Context, itemID string) (string, error) {
@@ -1999,6 +2066,18 @@ func (s *Service) sourceError(w http.ResponseWriter, r *http.Request, err error)
 	if errors.Is(err, sql.ErrNoRows) {
 		status = http.StatusNotFound
 		message = "播放源不存在"
+	}
+	if status >= 500 || (status == http.StatusBadRequest && !tokenError) {
+		userID := ""
+		if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+			userID = principal.User.ID
+		}
+		itemID := strings.TrimSpace(r.URL.Query().Get("itemId"))
+		if itemID == "" {
+			itemID = unescapeParam(r, "itemID")
+		}
+		sourceID := strings.TrimSpace(r.URL.Query().Get("sourceId"))
+		s.recordPlaybackError(r.Context(), userID, itemID, sourceID, "媒体流代理", middleware.GetReqID(r.Context()), errors.New(message))
 	}
 	writeError(w, r, status, code, message)
 }

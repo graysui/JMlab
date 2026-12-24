@@ -185,6 +185,10 @@ func (s *Service) discoverModuleSources(ctx context.Context, item catalog.Item, 
 		s.discoveries[key] = flight
 		s.discoveryMu.Unlock()
 		err := s.discoverEntrySources(ctx, item, kind, entry)
+		var pending *module.DiscoveryPendingError
+		if errors.As(err, &pending) {
+			s.queueDiscoveryRetry(item, kind, entry, pending.RetryAfter)
+		}
 		s.discoveryMu.Lock()
 		flight.err, flight.finished = err, time.Now()
 		close(flight.done)
@@ -214,7 +218,8 @@ func (s *Service) discoverEntrySources(ctx context.Context, item catalog.Item, k
 		return entry.StreamInstance.DiscoverSources(callCtx, item.ID, item.Title, kind, ids, extra)
 	})
 	cancel()
-	if err != nil {
+	var pending *module.DiscoveryPendingError
+	if err != nil && !errors.As(err, &pending) {
 		return errors.Join(errors.New("模块发现候选失败："+entry.Manifest.ID), contextError(err))
 	}
 	if len(candidates) > 100 {
@@ -228,7 +233,7 @@ func (s *Service) discoverEntrySources(ctx context.Context, item catalog.Item, k
 			unique = append(unique, candidate)
 		}
 	}
-	return parallelModules(ctx, len(unique), func(i int) error {
+	resolveErr := parallelModules(ctx, len(unique), func(i int) error {
 		candidate := unique[i]
 		callCtx, cancel := context.WithTimeout(ctx, moduleCallTimeout)
 		defer cancel()
@@ -266,6 +271,81 @@ func (s *Service) discoverEntrySources(ctx context.Context, item catalog.Item, k
 			return s.upsertDiscoveredSource(ctx, item.ID, definition, provider.Candidate{ID: candidate.CandidateID, URL: string(payload), Quality: candidate.Quality, Language: candidate.Language, IsPreview: candidate.IsPreview}, converted, sourceID)
 		})
 	})
+	if pending != nil {
+		return errors.Join(pending, resolveErr)
+	}
+	return resolveErr
+}
+
+type discoveryRetry struct {
+	item               catalog.Item
+	kind               module.ItemType
+	moduleID, revision string
+	next, deadline     time.Time
+}
+
+func (s *Service) queueDiscoveryRetry(item catalog.Item, kind module.ItemType, entry *module.ModuleEntry, delay time.Duration) {
+	s.discoveryMu.Lock()
+	defer s.discoveryMu.Unlock()
+	if s.discoveryRetries == nil {
+		s.discoveryRetries = map[string]*discoveryRetry{}
+	}
+	key := item.ID + ":" + entry.Manifest.ID + ":" + entry.Revision
+	if s.discoveryRetries[key] != nil || len(s.discoveryRetries) >= 512 {
+		return
+	}
+	s.discoveryRetries[key] = &discoveryRetry{item: item, kind: kind, moduleID: entry.Manifest.ID, revision: entry.Revision, next: time.Now().Add(max(time.Second, min(delay, 30*time.Second))), deadline: time.Now().Add(15 * time.Minute)}
+	if s.retryWorkers < 4 {
+		s.retryWorkers++
+		go s.retryDiscoveryWorker()
+	}
+}
+
+// Bounded workers retry only explicit pending responses. They recheck scope and
+// revision before every attempt; completed/failed/deactivated entries are dropped.
+func (s *Service) retryDiscoveryWorker() {
+	for {
+		s.discoveryMu.Lock()
+		if len(s.discoveryRetries) == 0 {
+			s.retryWorkers--
+			s.discoveryMu.Unlock()
+			return
+		}
+		var key string
+		var job *discoveryRetry
+		for k, j := range s.discoveryRetries {
+			if j.next.Before(time.Now()) {
+				key, job = k, j
+				j.next = time.Now().Add(time.Hour)
+				break
+			}
+		}
+		s.discoveryMu.Unlock()
+		if job == nil {
+			time.Sleep(250 * time.Millisecond)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), discoveryBudget)
+		entry, ok := s.modules.Get(job.moduleID)
+		var err error
+		var exists int
+		_ = s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT COUNT(*) FROM media_items WHERE id=? AND deleted_at IS NULL"), job.item.ID).Scan(&exists)
+		if exists == 1 && ok && entry.Revision == job.revision && supportsStreamItem(entry, job.kind) && s.playbackScopeMatches(ctx, entry, job.item.ID) && time.Now().Before(job.deadline) {
+			err = s.discoverEntrySources(ctx, job.item, job.kind, entry)
+			if s.catalog != nil {
+				_ = s.catalog.SyncLibraryMemberships(ctx, "", job.item.ID)
+			}
+		}
+		cancel()
+		var pending *module.DiscoveryPendingError
+		s.discoveryMu.Lock()
+		if errors.As(err, &pending) && time.Now().Before(job.deadline) {
+			job.next = time.Now().Add(max(time.Second, min(pending.RetryAfter, 30*time.Second)))
+		} else {
+			delete(s.discoveryRetries, key)
+		}
+		s.discoveryMu.Unlock()
+	}
 }
 
 func contextError(err error) error {

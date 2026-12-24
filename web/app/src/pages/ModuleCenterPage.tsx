@@ -1,15 +1,16 @@
 import { ModulePackageImporter } from "../components/ModulePackageImporter";
 import { Icon } from "../components/Icon";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, readSession, userHasRole } from "../lib/api";
 import { ModuleActionsPanel, type ModuleAction } from "../components/ModuleActionsPanel";
 import { ModuleRankingsPanel, type RankingDefinition } from "../components/ModuleRankingsPanel";
-import { ModuleFieldInput, fieldInitial, fieldValue, type ModuleField } from "../components/ModuleFields";
+import { ModuleFieldInput, fieldInitial, fieldValue, visibleFields, type ModuleField } from "../components/ModuleFields";
 import { PlaybackScopePanel, type LibraryScope } from "../components/PlaybackScopePanel";
 
 type Field = ModuleField;
 type Manifest = {
+  settingsUI?: { hideMediaAccess?: boolean };
   actions?: ModuleAction[]; rankings?: RankingDefinition[];
   id: string; name: string; description?: string; version: string; type: string; supportedItemTypes?: string[];
   transport: { type: string; url?: string }; configSchema?: Record<string, Field>;
@@ -100,6 +101,7 @@ export function ModuleCenterPage() {
   if (selected) {
     const external = selected.manifest.transport.type === "http";
     const hasRankings = !!selected.manifest.rankings?.length || selected.manifest.libraryTemplates?.some((t) => t.rankingScopes?.length);
+    const standaloneActions = selected.manifest.actions?.filter((action) => !action.afterField) ?? [];
     return <section className="content-card management-page module-center">
       <Link to="/manage/modules" className="module-back-link">← 全部模块</Link>
       <div className="relation-page-heading"><div><p className="eyebrow">{typeLabel(selected.manifest.type)} · {selected.manifest.runtime ? "本地模块" : external ? "外部模块" : "内置模块"}</p><h1>{selected.manifest.name}</h1><p className="muted">{selected.manifest.description || "在这里设置和管理此模块的功能。"}</p></div><div className="table-actions"><span className={!selected.enabled ? "status-neutral" : needsAttention(selected) ? "status-disabled" : "status-active"}>{statusLabel(selected)}</span><button type="button" className="ghost-button" disabled={busy} onClick={() => void toggle(selected)}>{selected.enabled ? "停用模块" : "启用模块"}</button></div></div>
@@ -111,7 +113,7 @@ export function ModuleCenterPage() {
       {tab === "settings" && selected.manifest.type !== "metadata" && <PlaybackScopePanel key={`scope:${selectedID}`} moduleId={selectedID} value={selected.libraryScope} onSaved={async () => { await load(); }} />}
       {tab === "libraries" ? <section className="dashboard-panel"><div className="home-module-heading"><div><h2>虚拟库模板</h2><p className="muted">由本模块提供；创建时可选择相应范围，只包含已入库内容。</p></div><Link to="/manage/libraries" className="ghost-button">管理虚拟媒体库</Link></div>{selected.manifest.libraryTemplates?.length ? <div className="management-card-grid">{selected.manifest.libraryTemplates.map((template) => <article className="management-card" key={template.id}><h3>{template.name}</h3><p className="muted">{template.description}</p><p className="muted">{template.rankingScopes?.length ? `榜单范围：${template.rankingScopes.slice(0, 3).map((scope) => scope.name).join("、")}${template.rankingScopes.length > 3 ? `等 ${template.rankingScopes.length} 项` : ""}` : "不限榜单"}</p></article>)}</div> : <p className="muted">此模块尚未提供模板。</p>}</section> : tab === "status" ? <section className="dashboard-panel"><h2>运行状态</h2><dl className="module-facts"><div><dt>当前版本</dt><dd>{selected.manifest.version}</dd></div><div><dt>连接状态</dt><dd>{statusLabel(selected)}</dd></div><div><dt>最近检查</dt><dd>{selected.health?.lastCheckedAt ? new Date(selected.health.lastCheckedAt).toLocaleString() : "按实际使用检查"}</dd></div></dl><button className="ghost-button" disabled={busy} onClick={() => void scan()}>刷新模块状态</button>{selected.events && <p className="muted">通知已发送 {selected.events.delivered} 次，失败 {selected.events.failed} 次，等待 {selected.events.queued} 次，丢弃 {selected.events.dropped} 次。</p>}
         {external && <>{selected.manifest.runtime ? <details className="module-advanced"><summary>更新模块包</summary><p className="muted">导入同一模块的新 ZIP 包。检查失败会保留当前版本，成功后自动切换。</p><ModulePackageImporter<PackagePreview> platform={platform} moduleId={selectedID} onPreview={acceptPackage} /></details> : <details className="module-advanced"><summary>更新模块清单</summary><p className="muted">上传模块提供者的新清单。现有凭证会保留，连接检查失败时继续使用原版本。外部服务程序需由服务提供者更新。</p><ManifestEditor installed={selected} onManifest={async (manifest) => { await apiFetch(`/api/v1/admin/modules/${encodeURIComponent(selectedID)}/manifest`, { method: "PUT", body: JSON.stringify({ manifest }) }); await load(); setMessage("模块已更新，无需重启。"); }} /></details>}<div className="module-remove"><h3>卸载模块</h3><p className="muted">{selected.manifest.runtime ? "停止并移除此模块程序，保留模块数据、已添加的媒体与观看记录。" : "移除此模块连接和连接凭证，保留已添加的媒体与观看记录。外部服务仍由原服务提供者管理。"}</p>{confirmRemove ? <div role="group" aria-label="确认卸载模块"><p>确定卸载“{selected.manifest.name}”吗？</p><div className="table-actions"><button className="ghost-button" disabled={busy} onClick={() => setConfirmRemove(false)}>取消</button><button className="primary-button" disabled={busy} onClick={() => void uninstall(selected)}>确认卸载</button></div></div> : <button className="ghost-button" onClick={() => setConfirmRemove(true)}>卸载模块</button>}</div></>}
-      </section> : tab === "rankings" && hasRankings ? <ModuleRankingsPanel key={selectedID} moduleId={selectedID} enabled={selected.status === "active"} /> : <><ModuleForm key={selectedID} manifest={selected.manifest} installed={selected} onCancel={() => navigate("/manage/modules")} onSaved={async () => { await load(); setMessage("模块设置已保存，无需重启。"); }} />{!!selected.manifest.actions?.length && <ModuleActionsPanel key={selectedID} moduleId={selectedID} revision={selected.revision} actions={selected.manifest.actions} enabled={selected.status === "active"} onUpdated={async () => { await load(); }} />}</>}
+      </section> : tab === "rankings" && hasRankings ? <ModuleRankingsPanel key={`rankings:${selectedID}`} moduleId={selectedID} enabled={selected.status === "active"} /> : <><ModuleForm key={`form:${selectedID}`} manifest={selected.manifest} installed={selected} onCancel={() => navigate("/manage/modules")} onSaved={async () => { await load(); setMessage("模块设置已保存，无需重启。"); }} />{standaloneActions.length > 0 && <ModuleActionsPanel key={`actions:${selectedID}`} moduleId={selectedID} revision={selected.revision} actions={standaloneActions} enabled={selected.status === "active"} onUpdated={async () => { await load(); }} />}</>}
     </section>;
   }
   const visibleItems = items.filter((item) => `${item.manifest.name} ${item.manifest.description || ""} ${typeLabel(item.manifest.type)}`.toLowerCase().includes(filter.trim().toLowerCase()) && (statusFilter === "all" || (statusFilter === "disabled" ? !item.enabled : statusFilter === "attention" ? needsAttention(item) : item.enabled && !needsAttention(item))));
@@ -145,7 +147,7 @@ function ManifestEditor({ installed, onManifest }: { installed?: Installed; onMa
 function ModuleForm({ manifest, installed, packagePreview, onCancel, onSaved }: { manifest: Manifest; installed?: Installed; packagePreview?: PackagePreview; onCancel: () => void; onSaved: () => Promise<void> }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (packagePreview || !installed) heading.current?.focus(); }, []);
-  const fields = Object.entries(manifest.configSchema || {});
+  const fields = visibleFields(manifest.configSchema);
   const external = manifest.transport.type === "http" && !manifest.runtime;
   const [config, setConfig] = useState<Record<string, unknown>>(() => Object.fromEntries(fields.map(([key, field]) => [key, fieldInitial(field, installed?.config[key])])));
   const [endpoint, setEndpoint] = useState(manifest.transport.url || "");
@@ -160,28 +162,46 @@ function ModuleForm({ manifest, installed, packagePreview, onCancel, onSaved }: 
   const [error, setError] = useState("");
   function change(key: string, value: unknown) {
     setConfig((current) => ({ ...current, [key]: value }));
+    setConfirmAction("");
+  }
+  const [actionMessage, setActionMessage] = useState("");
+  const [confirmAction, setConfirmAction] = useState("");
+  async function persist() {
+    const values = Object.fromEntries(fields.filter(([key]) => !clearSecrets.includes(key)).map(([key, field]) => [key, fieldValue(field, config[key])]));
+    const transport = external ? { type: "http", url: endpoint.trim() } : undefined;
+    const mediaAccess = !manifest.settingsUI?.hideMediaAccess && manifest.transport.type === "http" && manifest.type !== "metadata" ? { allowedOrigins: origins.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean), allowPrivate } : undefined;
+    const path = packagePreview ? "/api/v1/admin/modules/packages/install" : installed ? `/api/v1/admin/modules/${encodeURIComponent(manifest.id)}` : "/api/v1/admin/modules";
+    const body = packagePreview ? { packageToken: packagePreview.packageToken, moduleId: manifest.id, revision: packagePreview.revision, enabled: effectiveEnabled, config: values, clearSecrets, mediaAccess } : installed ? { config: values, token, clearSecrets, clearToken, transport, mediaAccess } : { manifest: { ...manifest, transport: transport || manifest.transport, mediaAccess: mediaAccess || manifest.mediaAccess }, enabled, config: values, token };
+    const result = await apiFetch<{ revision: string }>(path, { method: installed && !packagePreview ? "PATCH" : "POST", body: JSON.stringify(body) });
+    setToken(""); setClearSecrets([]); setClearToken(false);
+    setConfig((current) => Object.fromEntries(fields.map(([key, field]) => [key, field.secret || field.type === "password" ? "" : current[key]])));
+    return result;
   }
   async function save(event: FormEvent) {
     event.preventDefault(); setError(""); setBusy(true);
+    try { await persist(); await onSaved(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  async function runInline(action: ModuleAction, button: HTMLButtonElement) {
+    if (!button.form?.reportValidity()) return;
+    if (action.confirmation && confirmAction !== action.id) { setConfirmAction(action.id); return; }
+    setError(""); setActionMessage(""); setBusy(true);
     try {
-      const values = Object.fromEntries(fields.filter(([key]) => !clearSecrets.includes(key)).map(([key, field]) => [key, fieldValue(field, config[key])]));
-      const transport = external ? { type: "http", url: endpoint.trim() } : undefined;
-      const mediaAccess = manifest.transport.type === "http" && manifest.type !== "metadata" ? { allowedOrigins: origins.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean), allowPrivate } : undefined;
-      const path = packagePreview ? "/api/v1/admin/modules/packages/install" : installed ? `/api/v1/admin/modules/${encodeURIComponent(manifest.id)}` : "/api/v1/admin/modules";
-      const body = packagePreview ? { packageToken: packagePreview.packageToken, moduleId: manifest.id, revision: packagePreview.revision, enabled: effectiveEnabled, config: values, clearSecrets, mediaAccess } : installed ? { config: values, token, clearSecrets, clearToken, transport, mediaAccess } : { manifest: { ...manifest, transport: transport || manifest.transport, mediaAccess: mediaAccess || manifest.mediaAccess }, enabled, config: values, token };
-      await apiFetch(path, { method: installed && !packagePreview ? "PATCH" : "POST", body: JSON.stringify(body) });
-      setToken(""); setClearSecrets([]); setClearToken(false); setConfig((current) => Object.fromEntries(fields.map(([key, field]) => [key, field.secret || field.type === "password" ? "" : current[key]]))); await onSaved();
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+      const saved = await persist();
+      const result = await apiFetch<{ message?: string }>(`/api/v1/admin/modules/${encodeURIComponent(manifest.id)}/actions/${encodeURIComponent(action.id)}`, { method: "POST", body: JSON.stringify({ revision: saved.revision, input: {} }) });
+      setActionMessage(result.message || "操作完成");
+    } catch (e) { setError(errorText(e)); }
+    finally { setConfirmAction(""); try { await onSaved(); } catch (e) { setError(errorText(e)); } setBusy(false); }
   }
   return <form className="module-config-form dashboard-panel" onSubmit={save}><h2 ref={heading} tabIndex={-1}>{installed ? "模块设置" : "安装并设置"}：{manifest.name}</h2><fieldset disabled={busy}>
     {packagePreview && <><p>{packagePreview.revision ? `将当前模块更新至 ${manifest.version}，保留已有设置。` : `准备安装 ${manifest.version}，适用于 ${manifest.runtime?.os}/${manifest.runtime?.arch}。`}</p><p className="module-notice">模块程序将以 JMlab 的系统账号运行，请仅安装可信来源的模块包。</p><details><summary>查看文件校验值</summary><p className="module-package-digest">SHA256：{packagePreview.sha256}</p><p className="muted">本次读取结果保留 15 分钟，过期后请重新导入。</p></details></>}
     {manifest.runtime && !packagePreview && <p className="muted">本地模块由 JMlab 管理启动和停止，无需填写服务地址或连接令牌。</p>}
     {external && <label>模块服务地址<input type="url" required value={endpoint} onChange={(e) => setEndpoint(e.target.value)} /><small>这是已启动的模块服务地址。</small></label>}
-    {fields.map(([key, field]) => <label key={key}>{field.label}<ModuleFieldInput field={field} value={config[key]} required={effectiveEnabled && field.required && !installed?.configuredSecrets.includes(key)} disabled={clearSecrets.includes(key)} placeholder={installed?.configuredSecrets.includes(key) ? "已保存，留空保留" : undefined} onChange={(value) => change(key, value)} />{field.description && <small>{field.description}</small>}{installed?.configuredSecrets.includes(key) && <span className="inline-check"><input type="checkbox" checked={clearSecrets.includes(key)} onChange={(e) => setClearSecrets((current) => e.target.checked ? [...current, key] : current.filter((value) => value !== key))} />清除已保存的凭证</span>}</label>)}
+    {fields.map(([key, field]) => <Fragment key={key}><label>{field.label}<ModuleFieldInput field={field} value={config[key]} required={effectiveEnabled && field.required && !installed?.configuredSecrets.includes(key)} disabled={clearSecrets.includes(key)} placeholder={installed?.configuredSecrets.includes(key) ? "已保存，留空保留" : undefined} onChange={(value) => change(key, value)} />{field.description && <small>{field.description}</small>}{installed?.configuredSecrets.includes(key) && <span className="inline-check"><input type="checkbox" checked={clearSecrets.includes(key)} onChange={(e) => setClearSecrets((current) => e.target.checked ? [...current, key] : current.filter((value) => value !== key))} />清除已保存的凭证</span>}</label>{installed && !packagePreview && manifest.actions?.filter((action) => action.afterField === key).map((action) => <div className="module-inline-action" key={action.id}>{action.description && <p className="muted">{action.description}</p>}<p className="muted">点击将先保存当前设置。</p>{confirmAction === action.id && <p role="alert">{action.confirmation}</p>}<button type="button" className="ghost-button" disabled={!effectiveEnabled || busy} onClick={(event) => void runInline(action, event.currentTarget)}>{confirmAction === action.id ? "确认执行" : action.name}</button></div>)}</Fragment>)}
     {external && <><label>模块连接令牌<input type="password" autoComplete="new-password" value={token} disabled={clearToken} placeholder={installed?.tokenConfigured ? "已保存，留空保留" : "模块未设置令牌时可留空"} onChange={(e) => setToken(e.target.value)} /></label>{installed?.tokenConfigured && <label className="inline-check"><input type="checkbox" checked={clearToken} onChange={(e) => setClearToken(e.target.checked)} />清除模块连接令牌</label>}</>}
-    {manifest.transport.type === "http" && manifest.type !== "metadata" && <details open><summary>视频服务器授权</summary><p className="muted">填写模块将访问的视频服务器地址；如视频会跳转到其他服务器，请同时填写其地址。</p><label>允许的视频服务器（每行一个，包含协议和端口，不带路径）<textarea value={origins} onChange={(e) => setOrigins(e.target.value)} placeholder="https://media.example.com" /></label><label className="inline-check"><input type="checkbox" checked={allowPrivate} onChange={(e) => setAllowPrivate(e.target.checked)} />允许连接上面列出的局域网服务器</label></details>}
+    {!manifest.settingsUI?.hideMediaAccess && manifest.transport.type === "http" && manifest.type !== "metadata" && <details open><summary>视频服务器授权</summary><p className="muted">填写模块将访问的视频服务器地址；如视频会跳转到其他服务器，请同时填写其地址。</p><label>允许的视频服务器（每行一个，包含协议和端口，不带路径）<textarea value={origins} onChange={(e) => setOrigins(e.target.value)} placeholder="https://media.example.com" /></label><label className="inline-check"><input type="checkbox" checked={allowPrivate} onChange={(e) => setAllowPrivate(e.target.checked)} />允许连接上面列出的局域网服务器</label></details>}
     {!installed && <label className="inline-check"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />安装后启用</label>}
     {error && <p className="form-error" role="alert">{error}</p>}
+    {actionMessage && <p className="form-success" role="status">{actionMessage}</p>}
     <div className="table-actions"><button className="primary-button">{busy ? "检查并保存中…" : packagePreview ? packagePreview.revision ? "更新模块" : "安装模块" : "保存设置"}</button><button type="button" className="ghost-button" onClick={onCancel}>取消</button></div>
   </fieldset></form>;
 }

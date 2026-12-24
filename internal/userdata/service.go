@@ -305,7 +305,37 @@ func (s *Service) UpsertPlayback(ctx context.Context, userID, itemID string, inp
 	if err != nil {
 		return PlaybackResult{}, err
 	}
+	if eventType == "playback_start" || eventType == "playback_stop" {
+		s.auditPlayback(ctx, userID, eventType, itemID, input, state)
+	}
 	return PlaybackResult{State: state, Accepted: true}, nil
+}
+
+func (s *Service) auditPlayback(ctx context.Context, userID, action, itemID string, input PlaybackInput, state ItemState) {
+	var itemCode, itemTitle string
+	_ = s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT COALESCE(code, ''), COALESCE(title, '') FROM media_items WHERE id = ?"), itemID).Scan(&itemCode, &itemTitle)
+	meta := map[string]any{
+		"itemId":          itemID,
+		"itemCode":        strings.TrimSpace(itemCode),
+		"itemTitle":       strings.TrimSpace(itemTitle),
+		"positionSeconds": state.PositionTicks / 10_000_000,
+		"durationSeconds": state.RuntimeTicks / 10_000_000,
+		"playbackPercent": int(state.PlaybackPercent + 0.5),
+		"playbackState":   state.PlaybackState,
+	}
+	if device := strings.TrimSpace(input.DeviceName); device != "" {
+		meta["deviceName"] = device
+	}
+	if action == "playback_stop" {
+		meta["watched"] = state.IsWatched
+	}
+	encoded, _ := json.Marshal(meta)
+	var actor any
+	if strings.TrimSpace(userID) != "" {
+		actor = userID
+	}
+	reqID := middleware.GetReqID(ctx)
+	_, _ = s.db.DB().ExecContext(ctx, s.db.Rebind("INSERT INTO audit_logs (id, actor_user_id, action, resource_type, resource_id, request_id, result, metadata_json, created_at) VALUES (?, ?, ?, 'media_item', ?, ?, 'success', ?, ?)"), newID("aud"), actor, action, itemID, reqID, string(encoded), time.Now().UTC().Format(time.RFC3339Nano))
 }
 
 func unescapeParam(r *http.Request, key string) string {

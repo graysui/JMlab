@@ -80,10 +80,78 @@ func (c *HTTPModuleClient) ModuleID() string {
 	return c.manifest.ID
 }
 
-type httpResponseError struct{ status int }
+type httpResponseError struct {
+	status  int
+	message string
+}
 
 func (e *httpResponseError) Error() string {
+	if e.message != "" {
+		return e.message
+	}
 	return fmt.Sprintf("模块请求失败（HTTP %d）", e.status)
+}
+
+// ErrorMessage returns a safe, bounded business message reported by an HTTP
+// module when available.
+func ErrorMessage(err error) string {
+	var responseErr *httpResponseError
+	if errors.As(err, &responseErr) {
+		return responseErr.message
+	}
+	return ""
+}
+
+// IsBusinessError reports whether an error is a non-auth, non-rate-limit 4xx
+// module response (such as 400/404/422/424) that reflects a business
+// precondition rather than a broken module connection.
+func IsBusinessError(err error) bool {
+	var responseErr *httpResponseError
+	if !errors.As(err, &responseErr) {
+		return false
+	}
+	return responseErr.status >= 400 && responseErr.status < 500 &&
+		responseErr.status != http.StatusUnauthorized &&
+		responseErr.status != http.StatusForbidden &&
+		responseErr.status != http.StatusTooManyRequests
+}
+
+func parseModuleErrorMessage(body io.Reader) string {
+	data, err := io.ReadAll(io.LimitReader(body, 4096))
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		return ""
+	}
+	msg := strings.TrimSpace(envelope.Error.Message)
+	if msg == "" {
+		msg = strings.TrimSpace(envelope.Message)
+	}
+	if msg == "" {
+		return ""
+	}
+	msg = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 32 {
+			return -1
+		}
+		return r
+	}, msg)
+	msg = strings.TrimSpace(msg)
+	runes := []rune(msg)
+	if len(runes) > 200 {
+		msg = string(runes[:200]) + "…"
+	}
+	return msg
 }
 
 func (c *HTTPModuleClient) doJSON(ctx context.Context, method, path string, reqBody any, respBody any) error {
@@ -145,7 +213,10 @@ func (c *HTTPModuleClient) requestJSON(ctx context.Context, method, path string,
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &httpResponseError{status: resp.StatusCode}
+		return &httpResponseError{
+			status:  resp.StatusCode,
+			message: parseModuleErrorMessage(resp.Body),
+		}
 	}
 
 	if respBody != nil {
@@ -226,13 +297,23 @@ func (c *HTTPModuleClient) DiscoverSources(ctx context.Context, itemID, title st
 		"extra":       extra,
 	}
 	var res struct {
-		Candidates []StreamCandidate `json:"candidates"`
+		Candidates   []StreamCandidate `json:"candidates"`
+		Pending      bool              `json:"pending"`
+		RetryAfterMS int               `json:"retryAfterMs"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/stream/discover", req, &res); err != nil {
 		return nil, err
 	}
+	if res.Pending {
+		return res.Candidates, &DiscoveryPendingError{RetryAfter: time.Duration(max(1000, min(res.RetryAfterMS, 30000))) * time.Millisecond}
+	}
 	return res.Candidates, nil
 }
+
+// DiscoveryPendingError preserves verified partial results while the module works.
+type DiscoveryPendingError struct{ RetryAfter time.Duration }
+
+func (e *DiscoveryPendingError) Error() string { return "视频来源仍在后台查找" }
 
 func (c *HTTPModuleClient) ResolveStream(ctx context.Context, candidateID, encryptedPayload string, clientHeaders map[string]string) (ResolvedStream, error) {
 	req := map[string]any{

@@ -26,7 +26,7 @@ test("管理导航涵盖管理职责，旧书签保留查询、哈希和模块�
     ["人物与分类", "/manage/relations", "编辑、排除与合并"],
     ["作品播放源", "/manage/sources", "管理作品播放源"],
     ["任务中心", "/manage/tasks", "同步任务中心"],
-    ["操作日志", "/manage/logs", "审计日志"],
+    ["运行日志", "/manage/logs", "运行日志"],
     ["媒体统计", "/manage/statistics", "媒体库统计"],
     ["用户与权限", "/manage/users", "用户管理"],
     ["备份与恢复", "/manage/backup", "备份与恢复"],

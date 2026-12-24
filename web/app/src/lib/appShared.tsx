@@ -113,7 +113,7 @@ export type PreferencesData = { theme: Record<string, unknown>; moduleFlags: Rec
 
 export type TaskAttemptRecord = { id: string; attemptNumber: number; status: string; errorCode?: string; errorMessage?: string; startedAt: string; finishedAt?: string };
 
-export type TaskRecord = { id: string; type: string; status: string; progress: number; retryCount: number; maxRetries: number; errorCode?: string; errorMessage?: string; startedAt?: string; finishedAt?: string; createdAt: string; updatedAt: string; attempts?: TaskAttemptRecord[]; canRetry?: boolean; canCancel?: boolean };
+export type TaskRecord = { id: string; type: string; summary?: string; status: string; progress: number; retryCount: number; maxRetries: number; errorCode?: string; errorMessage?: string; startedAt?: string; finishedAt?: string; createdAt: string; updatedAt: string; attempts?: TaskAttemptRecord[]; canRetry?: boolean; canCancel?: boolean };
 
 export type BackupRunTargetRecord = { targetId: string; targetType: string; displayName: string; status: string; artifactPath?: string; bytesWritten: number; checksum?: string; errorMessage?: string; startedAt?: string; completedAt?: string };
 
@@ -127,7 +127,7 @@ export type CollectionItemRecord = { itemId: string; code: string; title: string
 
 export type AdminDashboardData = { generatedAt: string; libraryId?: string; resources: { items: number; playableItems: number; people: number; studios: number; series: number; tags: number; collections: number; libraries: number; providers: number; playbackSources: number }; tasks: Array<{ status: string; count: number }>; recentTasks: TaskRecord[]; errors: { taskFailures: number; auditFailures: number; total: number }; recentErrors: Array<{ source: string; id: string; code?: string; message?: string; occurredAt: string; resourceType?: string; resourceId?: string }>; providerHealth: { healthy: number; unhealthy: number; unknown: number }; online: { sessions: number; users: number; activePlayback: number }; health: { database: string; service: string } };
 
-export type AuditLogRecord = { id: string; actorUserId?: string; actorUsername?: string; actorName?: string; action: string; resourceType: string; resourceId?: string; requestId?: string; result: string; metadata: unknown; createdAt: string };
+export type AuditLogRecord = { id: string; actorUserId?: string; actorUsername?: string; actorName?: string; action: string; actionLabel?: string; resourceType: string; resourceLabel?: string; resourceId?: string; requestId?: string; result: string; resultLabel?: string; summary?: string; details?: string[]; metadata: unknown; createdAt: string };
 
 export type StatisticsOverviewData = { generatedAt: string; libraryId?: string; stats: { visibleItems: number; playableItems: number; people: number; studios: number; series: number; tags: number }; ratingDistribution: DistributionBucket[]; yearDistribution: DistributionBucket[]; watchedItems: number; favoriteItems: number; watchedDurationSeconds: number; sourceHealth: { active: number; unavailable: number; expired: number; probeCount: number; probeSuccessCount: number; successRate: number } };
 
@@ -215,5 +215,40 @@ export function buildSearchParams(state: SearchState): URLSearchParams {
   return params;
 }
 
-export const taskStatusLabels: Record<string, string> = { queued: "排队中", running: "运行中", succeeded: "已完成", partial: "部分完成", failed: "失败", cancelled: "已取消" };
+export const taskStatusLabels: Record<string, string> = { queued: "排队中", running: "运行中", retrying: "等待重试", succeeded: "已完成", partial: "部分完成", failed: "失败", cancelled: "已取消" };
+
+export const taskTypeLabels: Record<string, string> = {
+  sync_item: "同步作品信息",
+  generate_ranking: "同步模块榜单",
+  backup: "系统备份",
+};
+
+export const taskErrorCodeLabels: Record<string, string> = {
+  MODULE_UNAVAILABLE: "模块不可用",
+  RANKING_FETCH_FAILED: "榜单获取失败",
+  INVALID_RANKING: "榜单配置无效",
+  INVALID_RANKING_SOURCE: "榜单数据异常",
+  NO_VALID_ITEMS: "无有效内容",
+  SOURCE_FETCH_FAILED: "来源详情获取失败",
+  MODULE_CHANGED: "模块配置已变更",
+  CATALOG_UPDATE_FAILED: "媒体目录更新失败",
+  RANKING_SAVE_FAILED: "榜单保存失败",
+  LIBRARY_MEMBERSHIP_FAILED: "媒体库范围更新失败",
+  UNSUPPORTED_TASK: "不支持的任务类型",
+  INVALID_TASK_PAYLOAD: "任务参数无效",
+  ITEM_NOT_FOUND: "作品不存在",
+  ADAPTER_UNAVAILABLE: "信息来源未配置",
+  BACKUP_FAILED: "备份失败",
+  BACKUP_PARTIAL: "备份部分完成",
+  BACKUP_TARGET_FAILED: "备份目标写入失败",
+};
+
+export function formatTaskTypeLabel(type: string): string {
+  return taskTypeLabels[type] ?? "后台任务";
+}
+
+export function formatTaskErrorCode(code?: string): string {
+  if (!code) return "";
+  return taskErrorCodeLabels[code] ?? "执行异常";
+}
 

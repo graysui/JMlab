@@ -18,6 +18,7 @@ type FieldOption struct {
 
 // ActionDescriptor describes module-owned management without host-specific pages.
 type ActionDescriptor struct {
+	AfterField   string                 `json:"afterField,omitempty"`
 	ID           string                 `json:"id"`
 	Name         string                 `json:"name"`
 	Description  string                 `json:"description,omitempty"`
@@ -49,6 +50,12 @@ func (m *Manifest) validateActions() error {
 	}
 	seen := map[string]bool{}
 	for _, action := range m.Actions {
+		if action.AfterField != "" {
+			f, ok := m.ConfigSchema[action.AfterField]
+			if !ok || f.Hidden || len(action.Fields) > 0 {
+				return errors.New("嵌入操作必须关联可见配置字段，且不能声明额外输入")
+			}
+		}
 		if !idRegex.MatchString(action.ID) || seen[action.ID] || strings.TrimSpace(action.Name) == "" {
 			return errors.New("模块操作标识或名称无效")
 		}

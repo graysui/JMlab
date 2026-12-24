@@ -185,8 +185,22 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "MODULE_UPDATE_FAILED", err.Error())
 		return
 	}
-	s.audit(r, "configure_module", id)
-	respond(w, 200, map[string]any{"status": "saved", "moduleId": id})
+	changedKeys := make([]string, 0, len(input.Config))
+	for key := range input.Config {
+		changedKeys = append(changedKeys, key)
+	}
+	s.auditWithMeta(r, "configure_module", id, map[string]any{
+		"moduleName":     entry.Manifest.Name,
+		"enabled":        state.Enabled,
+		"changedFields":  changedKeys,
+		"clearedSecrets": input.ClearSecrets,
+	})
+	updated, ok := s.manager.Registry().Get(id)
+	if !ok {
+		fail(w, r, 409, "MODULE_REVISION_CHANGED", "模块已更新或卸载，请刷新后重试")
+		return
+	}
+	respond(w, 200, map[string]any{"status": "saved", "moduleId": id, "revision": updated.Revision})
 }
 
 func (s *Service) reload(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +209,10 @@ func (s *Service) reload(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 500, "MODULE_RELOAD_FAILED", "模块目录暂时不可用")
 		return
 	}
-	s.audit(r, "reload_modules", "all")
+	s.auditWithMeta(r, "reload_modules", "all", map[string]any{
+		"loaded": len(report.Loaded),
+		"failed": len(report.Errors),
+	})
 	respond(w, 200, report)
 }
 
@@ -217,15 +234,29 @@ func (s *Service) install(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "MODULE_INSTALL_FAILED", err.Error())
 		return
 	}
-	s.audit(r, "install_module", input.Manifest.ID)
+	s.auditWithMeta(r, "install_module", input.Manifest.ID, map[string]any{
+		"moduleName": input.Manifest.Name,
+		"version":    input.Manifest.Version,
+		"enabled":    input.Enabled,
+	})
 	respond(w, 201, map[string]any{"status": "installed", "moduleId": input.Manifest.ID})
 }
 
 func (s *Service) audit(r *http.Request, action, id string) {
+	s.auditWithMeta(r, action, id, nil)
+}
+
+func (s *Service) auditWithMeta(r *http.Request, action, id string, meta map[string]any) {
 	principal, _ := auth.PrincipalFromContext(r.Context())
+	encoded := "{}"
+	if len(meta) > 0 {
+		if raw, err := json.Marshal(meta); err == nil {
+			encoded = string(raw)
+		}
+	}
 	_, _ = s.db.DB().ExecContext(r.Context(), s.db.Rebind(`INSERT INTO audit_logs
 		(id, actor_user_id, action, resource_type, resource_id, request_id, result, metadata_json, created_at)
-		VALUES (?, ?, ?, 'module', ?, ?, 'success', '{}', ?)`), "mod_"+rand.Text(), principal.User.ID, action, id, middleware.GetReqID(r.Context()), time.Now().UTC().Format(time.RFC3339Nano))
+		VALUES (?, ?, ?, 'module', ?, ?, 'success', ?, ?)`), "mod_"+rand.Text(), principal.User.ID, action, id, middleware.GetReqID(r.Context()), encoded, time.Now().UTC().Format(time.RFC3339Nano))
 }
 func decode(w http.ResponseWriter, r *http.Request, target any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)

@@ -30,6 +30,8 @@ type TransportConfig struct {
 
 // ConfigField 模块在管理后台动态呈现的配置表单字段定义
 type ConfigField struct {
+	Order       int           `json:"order,omitempty"`
+	Hidden      bool          `json:"hidden,omitempty"`
 	Options     []FieldOption `json:"options,omitempty"`
 	Type        string        `json:"type"`                  // string, number, boolean, password, json
 	Label       string        `json:"label"`                 // 显示名
@@ -41,6 +43,7 @@ type ConfigField struct {
 
 // Manifest 模块声明清单
 type Manifest struct {
+	SettingsUI         *SettingsUI            `json:"settingsUI,omitempty"`
 	Rankings           []RankingDefinition    `json:"rankings,omitempty"`
 	Actions            []ActionDescriptor     `json:"actions,omitempty"`
 	Permissions        *HostPermissions       `json:"permissions,omitempty"`
@@ -59,6 +62,11 @@ type Manifest struct {
 	Subscriptions      []string               `json:"subscriptions,omitempty"` // 声明订阅的事件主题
 	LibraryTemplates   []LibraryTemplate      `json:"libraryTemplates,omitempty"`
 	Directory          string                 `json:"-"` // 所在目录物理绝对路径
+}
+
+// Presentation preferences never change server-side media authorization.
+type SettingsUI struct {
+	HideMediaAccess bool `json:"hideMediaAccess,omitempty"`
 }
 
 type HostPermissions struct {

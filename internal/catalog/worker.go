@@ -24,6 +24,7 @@ type taskRecord struct {
 	ID            string              `json:"id"`
 	AttemptNumber int                 `json:"-"`
 	Type          string              `json:"type"`
+	Summary       string              `json:"summary,omitempty"`
 	Status        string              `json:"status"`
 	Progress      int                 `json:"progress"`
 	RetryCount    int                 `json:"retryCount"`
@@ -665,6 +666,10 @@ func (s *Service) updateTaskProgress(ctx context.Context, taskID string, attempt
 }
 
 func (s *Service) succeedTask(ctx context.Context, task taskRecord) {
+	s.succeedTaskWithMeta(ctx, task, nil)
+}
+
+func (s *Service) succeedTaskWithMeta(ctx context.Context, task taskRecord, extraMeta map[string]any) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	result, err := s.db.DB().ExecContext(ctx, s.db.Rebind(`UPDATE tasks SET status = 'succeeded', progress = 100, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status = 'running' AND EXISTS (
@@ -677,13 +682,31 @@ func (s *Service) succeedTask(ctx context.Context, task taskRecord) {
 		return
 	}
 	_, _ = s.db.DB().ExecContext(ctx, s.db.Rebind("UPDATE task_attempts SET status = 'succeeded', finished_at = ? WHERE task_id = ? AND attempt_number = ? AND status = 'running'"), now, task.ID, task.AttemptNumber)
+	var payloadJSON string
+	_ = s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT COALESCE(payload_json, '{}') FROM tasks WHERE id = ?"), task.ID).Scan(&payloadJSON)
+	meta := map[string]any{
+		"taskType":    task.Type,
+		"taskSummary": s.describeTaskPayload(ctx, task.Type, payloadJSON),
+	}
+	for k, v := range extraMeta {
+		meta[k] = v
+	}
+	s.auditWithResult(ctx, "", "task_succeeded", "task", task.ID, "", "success", meta)
 }
 
 func (s *Service) failTask(ctx context.Context, task taskRecord, taskErr error, code string) {
+	s.failTaskWithRetryPolicy(ctx, task, taskErr, code, true)
+}
+
+func (s *Service) failTaskImmediately(ctx context.Context, task taskRecord, taskErr error, code string) {
+	s.failTaskWithRetryPolicy(ctx, task, taskErr, code, false)
+}
+
+func (s *Service) failTaskWithRetryPolicy(ctx context.Context, task taskRecord, taskErr error, code string, allowRetry bool) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	message := redactTaskText(taskErr.Error())
 	var status string
-	if task.RetryCount+1 < task.MaxRetries {
+	if allowRetry && task.RetryCount+1 < task.MaxRetries {
 		status = "queued"
 	} else {
 		status = "failed"
@@ -705,6 +728,17 @@ func (s *Service) failTask(ctx context.Context, task taskRecord, taskErr error, 
 	_, _ = s.db.DB().ExecContext(ctx, s.db.Rebind("UPDATE task_attempts SET status = ?, error_code = ?, error_message = ?, finished_at = ? WHERE task_id = ? AND attempt_number = ? AND status = 'running'"), attemptStatus, code, message, now, task.ID, task.AttemptNumber)
 	if task.Type == "generate_ranking" && status == "failed" {
 		s.releaseRankingLock(ctx, task.ID)
+	}
+	if status == "failed" {
+		var payloadJSON string
+		_ = s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT COALESCE(payload_json, '{}') FROM tasks WHERE id = ?"), task.ID).Scan(&payloadJSON)
+		s.auditWithResult(ctx, "", "task_failed", "task", task.ID, "", "failed", map[string]any{
+			"taskType":     task.Type,
+			"taskSummary":  s.describeTaskPayload(ctx, task.Type, payloadJSON),
+			"retryCount":   task.RetryCount + 1,
+			"errorCode":    code,
+			"errorMessage": message,
+		})
 	}
 }
 
@@ -740,7 +774,7 @@ func (s *Service) listTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "TASKS_READ_FAILED", "读取任务失败")
 		return
 	}
-	query := "SELECT id, type, status, progress, retry_count, max_retries, COALESCE(error_code, ''), COALESCE(error_message, ''), started_at, finished_at, created_at, updated_at FROM tasks" + whereSQL + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+	query := "SELECT id, type, COALESCE(payload_json, '{}'), status, progress, retry_count, max_retries, COALESCE(error_code, ''), COALESCE(error_message, ''), started_at, finished_at, created_at, updated_at FROM tasks" + whereSQL + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 	rows, err := s.db.DB().QueryContext(r.Context(), s.db.Rebind(query), args...)
 	if err != nil {
@@ -749,10 +783,12 @@ func (s *Service) listTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	tasks := make([]taskRecord, 0)
+	payloads := make([]string, 0)
 	for rows.Next() {
 		var task taskRecord
+		var payloadJSON string
 		var started, finished sql.NullString
-		if err := rows.Scan(&task.ID, &task.Type, &task.Status, &task.Progress, &task.RetryCount, &task.MaxRetries, &task.ErrorCode, &task.ErrorMessage, &started, &finished, &task.CreatedAt, &task.UpdatedAt); err != nil {
+		if err := rows.Scan(&task.ID, &task.Type, &payloadJSON, &task.Status, &task.Progress, &task.RetryCount, &task.MaxRetries, &task.ErrorCode, &task.ErrorMessage, &started, &finished, &task.CreatedAt, &task.UpdatedAt); err != nil {
 			writeError(w, r, http.StatusInternalServerError, "TASKS_READ_FAILED", "读取任务失败")
 			return
 		}
@@ -763,12 +799,14 @@ func (s *Service) listTasks(w http.ResponseWriter, r *http.Request) {
 			task.FinishedAt = &finished.String
 		}
 		tasks = append(tasks, task)
+		payloads = append(payloads, payloadJSON)
 	}
 	if err := rows.Err(); err != nil {
 		writeError(w, r, http.StatusInternalServerError, "TASKS_READ_FAILED", "读取任务失败")
 		return
 	}
 	for index := range tasks {
+		tasks[index].Summary = s.describeTaskPayload(r.Context(), tasks[index].Type, payloads[index])
 		tasks[index] = decorateTask(tasks[index])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": tasks, "total": total, "limit": limit, "offset": offset})
@@ -794,8 +832,12 @@ func (s *Service) getTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) loadTask(ctx context.Context, taskID string) (taskRecord, error) {
 	var task taskRecord
+	var payloadJSON string
 	var started, finished sql.NullString
-	err := s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT id, type, status, progress, retry_count, max_retries, COALESCE(error_code, ''), COALESCE(error_message, ''), started_at, finished_at, created_at, updated_at FROM tasks WHERE id = ?"), taskID).Scan(&task.ID, &task.Type, &task.Status, &task.Progress, &task.RetryCount, &task.MaxRetries, &task.ErrorCode, &task.ErrorMessage, &started, &finished, &task.CreatedAt, &task.UpdatedAt)
+	err := s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT id, type, COALESCE(payload_json, '{}'), status, progress, retry_count, max_retries, COALESCE(error_code, ''), COALESCE(error_message, ''), started_at, finished_at, created_at, updated_at FROM tasks WHERE id = ?"), taskID).Scan(&task.ID, &task.Type, &payloadJSON, &task.Status, &task.Progress, &task.RetryCount, &task.MaxRetries, &task.ErrorCode, &task.ErrorMessage, &started, &finished, &task.CreatedAt, &task.UpdatedAt)
+	if err == nil {
+		task.Summary = s.describeTaskPayload(ctx, task.Type, payloadJSON)
+	}
 	task.ErrorMessage = redactTaskText(task.ErrorMessage)
 	task = decorateTask(task)
 	if started.Valid {
@@ -901,12 +943,15 @@ func (s *Service) retryTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "TASK_RETRY_FAILED", "重试任务失败")
 		return
 	}
-	s.audit(r.Context(), principal.User.ID, "retry_task", "task", taskID, middleware.GetReqID(r.Context()), "{}")
 	task, err := s.loadTask(r.Context(), taskID)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "TASK_READ_FAILED", "读取重试任务失败")
 		return
 	}
+	s.auditWithResult(r.Context(), principal.User.ID, "retry_task", "task", taskID, middleware.GetReqID(r.Context()), "success", map[string]any{
+		"taskType":    task.Type,
+		"taskSummary": task.Summary,
+	})
 	task, err = s.withTaskAttempts(r.Context(), task)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "TASK_READ_FAILED", "读取重试任务尝试记录失败")
@@ -1015,7 +1060,10 @@ func (s *Service) cancelTask(w http.ResponseWriter, r *http.Request) {
 	if s.db.DB().QueryRowContext(r.Context(), s.db.Rebind("SELECT type FROM tasks WHERE id = ?"), taskID).Scan(&taskType) == nil && taskType == "generate_ranking" {
 		s.releaseRankingLock(r.Context(), taskID)
 	}
-	s.audit(r.Context(), principal.User.ID, "cancel_task", "task", taskID, middleware.GetReqID(r.Context()), "{}")
 	task, _ := s.loadTask(r.Context(), taskID)
+	s.auditWithResult(r.Context(), principal.User.ID, "cancel_task", "task", taskID, middleware.GetReqID(r.Context()), "success", map[string]any{
+		"taskType":    task.Type,
+		"taskSummary": task.Summary,
+	})
 	writeJSON(w, http.StatusOK, decorateTask(task))
 }

@@ -66,7 +66,10 @@ func (s *Service) inspectPackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "INVALID_PACKAGE", err.Error())
 		return
 	}
-	s.audit(r, "inspect_module_package", preview.Manifest.ID)
+	s.auditWithMeta(r, "inspect_module_package", preview.Manifest.ID, map[string]any{
+		"moduleName": preview.Manifest.Name,
+		"version":    preview.Manifest.Version,
+	})
 	respond(w, 200, preview)
 }
 
@@ -81,7 +84,12 @@ func (s *Service) installPackage(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "PACKAGE_INSTALL_FAILED", err.Error())
 		return
 	}
-	s.audit(r, "install_module_package", id)
+	meta := map[string]any{"enabled": input.Enabled}
+	if entry, ok := s.manager.Registry().Get(id); ok && entry.Manifest != nil {
+		meta["moduleName"] = entry.Manifest.Name
+		meta["version"] = entry.Manifest.Version
+	}
+	s.auditWithMeta(r, "install_module_package", id, meta)
 	respond(w, 201, map[string]string{"status": "installed", "moduleId": id})
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -336,47 +335,97 @@ func (s *Service) views(w http.ResponseWriter, r *http.Request) {
 	}
 	visibility, accessArgs := auth.MediaInLibrarySQL("vi", "vl", principal.User.ID, isElevated(principal.User), false)
 	libraryVisibility, libraryArgs := auth.LibraryVisibilitySQL("vl", principal.User.ID, isElevated(principal.User), false)
-	query := `SELECT vl.id, vl.name, COALESCE(vl.description, ''), COUNT(DISTINCT vi.id)
+	query := `SELECT vl.id, vl.name, COALESCE(vl.description, ''), COALESCE(vl.poster_image_id, ''), COUNT(DISTINCT vi.id)
 FROM virtual_libraries vl
 LEFT JOIN library_items li ON li.library_id = vl.id
 LEFT JOIN media_items vi ON vi.id = li.item_id AND (` + visibility + `) WHERE vl.enabled=1 AND (` + libraryVisibility + `)`
-	args := append(accessArgs, libraryArgs...)
-	query += ` GROUP BY vl.id, vl.name, vl.description ORDER BY vl.name`
+	args := append(append([]any{}, accessArgs...), libraryArgs...)
+	query += ` GROUP BY vl.id, vl.name, vl.description, vl.poster_image_id ORDER BY vl.name`
 	rows, err := s.db.DB().QueryContext(r.Context(), s.db.Rebind(query), args...)
 	if err != nil {
 		writeJellyfinError(w, http.StatusInternalServerError, "读取媒体库失败")
 		return
 	}
-	defer rows.Close()
-	items := make([]BaseItemDto, 0)
-	aspectRatio := 0.7
+	type libraryRow struct {
+		id            string
+		name          string
+		overview      string
+		posterImageID string
+		childCount    int
+	}
+	var libraries []libraryRow
 	for rows.Next() {
-		var id, name, overview string
-		var childCount int
-		if err := rows.Scan(&id, &name, &overview, &childCount); err != nil {
+		var row libraryRow
+		if err := rows.Scan(&row.id, &row.name, &row.overview, &row.posterImageID, &row.childCount); err != nil {
+			_ = rows.Close()
 			writeJellyfinError(w, http.StatusInternalServerError, "读取媒体库失败")
 			return
 		}
-		items = append(items, BaseItemDto{
-			Name:                    name,
-			Id:                      id,
-			ServerId:                serverID,
-			Type:                    "CollectionFolder",
-			CollectionType:          "movies",
-			ChildCount:              childCount,
-			RecursiveItemCount:      childCount,
-			Overview:                overview,
-			IsFolder:                true,
-			LocationType:            "Virtual",
-			ImageTags:               map[string]string{"Primary": s.authService.ImageTag(r.Context(), id, "Primary", "1")},
-			PrimaryImageAspectRatio: &aspectRatio,
-		})
+		libraries = append(libraries, row)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		writeJellyfinError(w, http.StatusInternalServerError, "读取媒体库失败")
 		return
 	}
+	_ = rows.Close()
+
+	items := make([]BaseItemDto, 0, len(libraries))
+	for _, lib := range libraries {
+		coverVersion, ratio := s.libraryCoverMeta(r.Context(), lib.id, lib.posterImageID, lib.childCount, visibility, accessArgs)
+		aspectRatio := ratio
+		items = append(items, BaseItemDto{
+			Name:                    lib.name,
+			Id:                      lib.id,
+			ServerId:                serverID,
+			Type:                    "CollectionFolder",
+			CollectionType:          "movies",
+			ChildCount:              lib.childCount,
+			RecursiveItemCount:      lib.childCount,
+			Overview:                lib.overview,
+			IsFolder:                true,
+			LocationType:            "Virtual",
+			ImageTags:               map[string]string{"Primary": s.authService.ImageTag(r.Context(), lib.id, "Primary", coverVersion)},
+			PrimaryImageAspectRatio: &aspectRatio,
+		})
+	}
 	writeQueryResult(w, items, len(items))
+}
+
+func (s *Service) libraryCoverMeta(ctx context.Context, libraryID, posterImageID string, childCount int, visibility string, accessArgs []any) (string, float64) {
+	version := fmt.Sprintf("empty-v2:%d", childCount)
+	aspectRatio := 1.5
+	if posterImageID != "" {
+		var itemID string
+		var width, height int
+		if err := s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT COALESCE(item_id, ''), COALESCE(width, 0), COALESCE(height, 0) FROM item_images WHERE id = ? AND status != 'error' LIMIT 1"), posterImageID).Scan(&itemID, &width, &height); err == nil {
+			version = fmt.Sprintf("v2:%d:poster:%s:%s", childCount, itemID, posterImageID)
+			if width > 0 && height > 0 {
+				aspectRatio = float64(width) / float64(height)
+			}
+			return version, aspectRatio
+		}
+	}
+	query := `SELECT vi.id, img.id, COALESCE(img.width, 0), COALESCE(img.height, 0)
+FROM library_items li
+JOIN media_items vi ON vi.id = li.item_id
+JOIN virtual_libraries vl ON vl.id = li.library_id
+JOIN item_images img ON img.item_id = vi.id AND img.status != 'error'
+WHERE li.library_id = ? AND (` + visibility + `)
+ORDER BY
+	CASE WHEN img.status = 'ready' THEN 0 ELSE 1 END,
+	CASE img.image_type WHEN 'poster' THEN 0 WHEN 'backdrop' THEN 1 WHEN 'gallery' THEN 2 ELSE 3 END,
+	li.position, vi.id, img.sort_order, img.source_priority, img.id
+LIMIT 1`
+	var itemID, imgID string
+	var width, height int
+	if err := s.db.DB().QueryRowContext(ctx, s.db.Rebind(query), append([]any{libraryID}, accessArgs...)...).Scan(&itemID, &imgID, &width, &height); err == nil && itemID != "" {
+		version = fmt.Sprintf("v2:%d:%s:%s", childCount, itemID, imgID)
+		if width > 0 && height > 0 {
+			aspectRatio = float64(width) / float64(height)
+		}
+	}
+	return version, aspectRatio
 }
 
 func (s *Service) latestItems(w http.ResponseWriter, r *http.Request) {
@@ -850,8 +899,8 @@ func (s *Service) image(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var actualLibrary string
-	_ = s.db.DB().QueryRowContext(r.Context(), s.db.Rebind("SELECT id FROM virtual_libraries WHERE id=? OR id=? ORDER BY id LIMIT 1"), itemID, strings.TrimPrefix(itemID, "library-")).Scan(&actualLibrary)
+	var actualLibrary, posterImageID string
+	_ = s.db.DB().QueryRowContext(r.Context(), s.db.Rebind("SELECT id, COALESCE(poster_image_id, '') FROM virtual_libraries WHERE id=? OR id=? ORDER BY id LIMIT 1"), itemID, strings.TrimPrefix(itemID, "library-")).Scan(&actualLibrary, &posterImageID)
 	if actualLibrary != "" || itemID == "user-root" || itemID == "default" {
 		if actualLibrary == "" {
 			actualLibrary = "library-default"
@@ -862,33 +911,40 @@ func (s *Service) image(w http.ResponseWriter, r *http.Request) {
 			writeJellyfinError(w, 404, "媒体库不可见")
 			return
 		}
-		var firstItemID string
+		if posterImageID != "" {
+			if data, mimeType, ok := s.loadRasterByImageID(r.Context(), posterImageID); ok {
+				writeImageBytes(w, r, mimeType, data)
+				return
+			}
+		}
 		visibility, accessArgs := auth.MediaInLibrarySQL("vi", "vl", principal.User.ID, isElevated(principal.User), false)
-		query := "SELECT vi.id FROM library_items li JOIN media_items vi ON vi.id=li.item_id JOIN virtual_libraries vl ON vl.id=li.library_id WHERE li.library_id=? AND (" + visibility + ") ORDER BY li.position,vi.id LIMIT 1"
-		if err := s.db.DB().QueryRowContext(r.Context(), s.db.Rebind(query), append([]any{actualLibrary}, accessArgs...)...).Scan(&firstItemID); err == nil && firstItemID != "" {
-			if s.imageService != nil {
-				data, mimeType, err := s.imageService.GetImageData(r.Context(), firstItemID, "poster")
-				if err != nil || len(data) == 0 {
-					data, mimeType, err = s.imageService.GetImageData(r.Context(), firstItemID, "backdrop")
+		candidateQuery := `SELECT vi.id
+FROM library_items li
+JOIN media_items vi ON vi.id = li.item_id
+JOIN virtual_libraries vl ON vl.id = li.library_id
+WHERE li.library_id = ? AND (` + visibility + `)
+ORDER BY
+	CASE WHEN EXISTS (SELECT 1 FROM item_images img WHERE img.item_id = vi.id AND img.status = 'ready') THEN 0 ELSE 1 END,
+	CASE WHEN EXISTS (SELECT 1 FROM item_images img WHERE img.item_id = vi.id AND img.status != 'error') THEN 0 ELSE 1 END,
+	li.position, vi.id
+LIMIT 8`
+		if candRows, err := s.db.DB().QueryContext(r.Context(), s.db.Rebind(candidateQuery), append([]any{actualLibrary}, accessArgs...)...); err == nil {
+			var candidates []string
+			for candRows.Next() {
+				var candidateID string
+				if candRows.Scan(&candidateID) == nil && candidateID != "" {
+					candidates = append(candidates, candidateID)
 				}
-				if err == nil && len(data) > 0 {
-					w.Header().Set("Content-Type", mimeType)
-					w.Header().Set("Cache-Control", "private, no-store")
-					w.Header().Set("Access-Control-Allow-Origin", "*")
-					w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write(data)
+			}
+			_ = candRows.Close()
+			for _, candidateID := range candidates {
+				if data, mimeType, ok := s.loadItemRasterImage(r.Context(), candidateID, "poster"); ok {
+					writeImageBytes(w, r, mimeType, data)
 					return
 				}
 			}
 		}
-		// Fallback SVG folder icon
-		w.Header().Set("Content-Type", "image/svg+xml")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600" viewBox="0 0 400 600"><rect width="100%" height="100%" fill="#1a1c23"/><rect x="40" y="80" width="320" height="440" rx="16" fill="#2d3139"/><path d="M160 220 L240 280 L160 340 Z" fill="#3b82f6"/><text x="200" y="440" fill="#94a3b8" font-size="24" font-family="sans-serif" text-anchor="middle">JMlab</text></svg>`))
+		writeImageBytes(w, r, "image/png", libraryFallbackPNG())
 		return
 	}
 
@@ -901,12 +957,7 @@ func (s *Service) image(w http.ResponseWriter, r *http.Request) {
 			writeJellyfinError(w, 404, "人物不可见")
 			return
 		}
-		w.Header().Set("Content-Type", "image/svg+xml")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300"><circle cx="150" cy="150" r="150" fill="#1e293b"/><circle cx="150" cy="115" r="55" fill="#475569"/><path d="M60 260 C60 200 240 200 240 260 Z" fill="#475569"/><text x="150" y="285" fill="#f8fafc" font-size="20" font-weight="bold" font-family="sans-serif" text-anchor="middle">%s</text></svg>`, html.EscapeString(personName))))
+		writeImageBytes(w, r, "image/png", personFallbackPNG())
 		return
 	}
 
@@ -934,51 +985,74 @@ func (s *Service) image(w http.ResponseWriter, r *http.Request) {
 		imageType = "backdrop"
 	}
 
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+	if data, mimeType, found := s.loadItemRasterImage(r.Context(), itemID, imageType); found {
+		writeImageBytes(w, r, mimeType, data)
+		return
+	}
+	writeImageBytes(w, r, "image/png", itemFallbackPNG())
+}
 
+func (s *Service) loadRasterByImageID(ctx context.Context, imageID string) ([]byte, string, bool) {
+	var itemID, imageType, cacheKey, mimeType, status string
+	if err := s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT COALESCE(item_id, ''), COALESCE(image_type, 'poster'), COALESCE(cache_key, ''), COALESCE(mime_type, ''), COALESCE(status, '') FROM item_images WHERE id = ? AND status != 'error' LIMIT 1"), imageID).Scan(&itemID, &imageType, &cacheKey, &mimeType, &status); err != nil {
+		return nil, "", false
+	}
+	if status == "ready" && cacheKey != "" {
+		if data, detected, ok := s.readCachedRasterFile(cacheKey, mimeType); ok {
+			return data, detected, true
+		}
+	}
+	if itemID != "" {
+		return s.loadItemRasterImage(ctx, itemID, imageType)
+	}
+	return nil, "", false
+}
+
+func (s *Service) loadItemRasterImage(ctx context.Context, itemID, imageType string) ([]byte, string, bool) {
+	candidates := []string{imageType}
+	switch imageType {
+	case "poster":
+		candidates = []string{"poster", "backdrop", "gallery"}
+	case "backdrop":
+		candidates = []string{"backdrop", "poster"}
+	case "gallery":
+		candidates = []string{"gallery", "preview", "poster"}
+	}
 	if s.imageService != nil {
-		data, mimeType, err := s.imageService.GetImageData(r.Context(), itemID, imageType)
-		if (err != nil || len(data) == 0) && imageType == "poster" {
-			data, mimeType, err = s.imageService.GetImageData(r.Context(), itemID, "backdrop")
-		}
-		if (err != nil || len(data) == 0) && imageType == "backdrop" {
-			data, mimeType, err = s.imageService.GetImageData(r.Context(), itemID, "poster")
-		}
-		if err == nil && len(data) > 0 {
-			w.Header().Set("Content-Type", mimeType)
-			w.Header().Set("Cache-Control", "private, no-store")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
-			return
+		for _, kind := range candidates {
+			data, mimeType, err := s.imageService.GetImageData(ctx, itemID, kind)
+			if err == nil && len(data) > 0 && isRasterImageMime(mimeType) {
+				return data, mimeType, true
+			}
 		}
 	}
+	for _, kind := range candidates {
+		var cacheKey, mimeType string
+		if err := s.db.DB().QueryRowContext(ctx, s.db.Rebind("SELECT cache_key, COALESCE(mime_type, '') FROM item_images WHERE item_id = ? AND image_type = ? AND status = 'ready' AND cache_key != '' ORDER BY sort_order, source_priority, id LIMIT 1"), itemID, kind).Scan(&cacheKey, &mimeType); err == nil && cacheKey != "" {
+			if data, detected, ok := s.readCachedRasterFile(cacheKey, mimeType); ok {
+				return data, detected, true
+			}
+		}
+	}
+	return nil, "", false
+}
 
-	var cacheKey string
-	err := s.db.DB().QueryRowContext(r.Context(), s.db.Rebind("SELECT cache_key FROM item_images WHERE item_id = ? AND image_type = ? AND status = 'ready' ORDER BY sort_order LIMIT 1"), itemID, imageType).Scan(&cacheKey)
-	if errors.Is(err, sql.ErrNoRows) && imageType == "poster" {
-		err = s.db.DB().QueryRowContext(r.Context(), s.db.Rebind("SELECT cache_key FROM item_images WHERE item_id = ? AND image_type = 'backdrop' AND status = 'ready' ORDER BY sort_order LIMIT 1"), itemID).Scan(&cacheKey)
+func (s *Service) readCachedRasterFile(cacheKey, declaredMime string) ([]byte, string, bool) {
+	if s.cfg.DataDir == "" || cacheKey == "" {
+		return nil, "", false
 	}
-	if err == nil {
-		path := filepath.Join(s.cfg.DataDir, "cache", "images", cacheKey)
-		file, openErr := os.Open(path)
-		if openErr == nil {
-			defer file.Close()
-			header := make([]byte, 512)
-			read, _ := file.Read(header)
-			_, _ = file.Seek(0, 0)
-			w.Header().Set("Content-Type", http.DetectContentType(header[:read]))
-			w.Header().Set("Cache-Control", "private, no-store")
-			http.ServeContent(w, r, cacheKey, time.Time{}, file)
-			return
+	data, err := os.ReadFile(filepath.Join(s.cfg.DataDir, "cache", "images", cacheKey))
+	if err != nil || len(data) == 0 {
+		return nil, "", false
+	}
+	detected := http.DetectContentType(data)
+	if !isRasterImageMime(detected) {
+		if isRasterImageMime(declaredMime) && !strings.Contains(strings.ToLower(string(data[:min(len(data), 128)])), "<svg") {
+			return data, declaredMime, true
 		}
+		return nil, "", false
 	}
-
-	w.Header().Set("Content-Type", "image/svg+xml")
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600" viewBox="0 0 400 600"><rect width="100%%" height="100%%" fill="#18181b"/><rect x="20" y="20" width="360" height="560" rx="12" fill="#27272a"/><text x="200" y="300" fill="#a1a1aa" font-size="20" font-family="sans-serif" text-anchor="middle">%s</text></svg>`, html.EscapeString(itemID))))
+	return data, detected, true
 }
 
 func (s *Service) getUserData(w http.ResponseWriter, r *http.Request) {

@@ -307,8 +307,7 @@ test("模块页面集中功能设置并支持导入更新和卸载", async ({ pa
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: testInfo.outputPath("module-rankings-mobile.png"), fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await expect(page.getByRole("combobox", { name: "榜单", exact: true })).toHaveValue("community_top");
-  await expect(page.getByRole("combobox", { name: "范围", exact: true })).toHaveValue("today");
+  await expect(page.getByRole("group", { name: "立即同步榜单" }).getByRole("group", { name: "社区推荐", exact: true }).getByRole("checkbox", { name: "今日", exact: true })).toBeChecked();
   await page.getByRole("button", { name: "立即同步所选榜单" }).click();
   await expect(page.getByRole("status")).toContainText("任务已加入队列");
   await page.goto("/manage/modules/ui-lifecycle");

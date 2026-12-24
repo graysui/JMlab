@@ -35,21 +35,26 @@ test("管理员从榜单生成永久作品页", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "榜单与自动更新", exact: true })).toBeVisible();
 
 
-  let requestPayload;
+  const requestPayloads = [];
   await page.route("**/api/v1/admin/modules/test-catalog/rankings", async (route) => {
-    requestPayload = route.request().postDataJSON();
+    requestPayloads.push(route.request().postDataJSON());
     await route.fulfill({
       status: 202,
       contentType: "application/json",
-      body: JSON.stringify({ taskId: "task-e2e-ranking", status: "queued" }),
+      body: JSON.stringify({ taskId: `task-e2e-ranking-${requestPayloads.length}`, status: "queued" }),
     });
   });
 
-  await page.getByRole("combobox", { name: "榜单", exact: true }).selectOption("top250");
-  await page.getByRole("combobox", { name: "范围", exact: true }).selectOption("all");
-  await page.getByRole("button", { name: "立即同步所选榜单" }).click();
-  await expect(page.getByRole("status")).toContainText("任务已加入队列");
-  expect(requestPayload).toMatchObject({ rankingType: "top250", period: "all", revision: expect.any(String) });
+  const syncScope = page.getByRole("group", { name: "立即同步榜单" });
+  await syncScope.getByRole("button", { name: "清空选择", exact: true }).click();
+  await syncScope.getByRole("group", { name: "top250", exact: true }).getByRole("checkbox", { name: "all", exact: true }).check();
+  await syncScope.getByRole("group", { name: "ranking", exact: true }).getByRole("checkbox", { name: "daily", exact: true }).check();
+  await page.getByRole("button", { name: /立即同步所选榜单/ }).click();
+  await expect(page.getByRole("status")).toContainText("2 个榜单同步任务已加入队列");
+  expect(requestPayloads).toEqual([
+    { rankingType: "ranking", period: "daily", revision: expect.any(String) },
+    { rankingType: "top250", period: "all", revision: expect.any(String) },
+  ]);
 
 });
 

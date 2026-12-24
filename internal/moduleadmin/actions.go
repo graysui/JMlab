@@ -26,6 +26,20 @@ func (s *Service) invokeAction(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, status, "MODULE_ACTION_FAILED", err.Error())
 		return
 	}
-	s.audit(r, "invoke_module_action", id+":"+chi.URLParam(r, "actionID"))
+	actionID := chi.URLParam(r, "actionID")
+	meta := map[string]any{"actionId": actionID}
+	if result.Message != "" {
+		meta["message"] = result.Message
+	}
+	if entry, ok := s.manager.Registry().Get(id); ok && entry.Manifest != nil {
+		meta["moduleName"] = entry.Manifest.Name
+		for _, act := range entry.Manifest.Actions {
+			if act.ID == actionID && act.Name != "" {
+				meta["actionName"] = act.Name
+				break
+			}
+		}
+	}
+	s.auditWithMeta(r, "invoke_module_action", id+":"+actionID, meta)
 	respond(w, 200, result)
 }

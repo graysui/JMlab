@@ -1,48 +1,252 @@
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { apiFetch } from "../lib/api";
-import { ModuleFieldInput, fieldInitial, fieldValue, type ModuleField } from "./ModuleFields";
+import { ModuleFieldInput, fieldInitial, fieldValue, visibleFields, type ModuleField } from "./ModuleFields";
 
-export type ModuleAction = { id: string; name: string; description?: string; readOnly?: boolean; confirmation?: string; fields?: Record<string, ModuleField>; columns?: Record<string, string> };
-type Result = { message?: string; values?: Record<string, unknown>; items?: Record<string, unknown>[] };
-const display = (value: unknown) => value === undefined || value === null ? "—" : typeof value === "boolean" ? value ? "是" : "否" : typeof value === "object" ? JSON.stringify(value) : String(value);
+export type ModuleAction = {
+  id: string;
+  name: string;
+  description?: string;
+  confirmation?: string;
+  afterField?: string;
+  fields?: Record<string, ModuleField>;
+  columns?: Record<string, string>;
+};
 
-export function ModuleActionsPanel({ moduleId, revision, actions, enabled, onUpdated }: { moduleId: string; revision: string; actions: ModuleAction[]; enabled: boolean; onUpdated: () => Promise<void> }) {
-  const [selected, setSelected] = useState(actions[0]?.id || "");
+type ActionResult = {
+  message?: string;
+  values?: Record<string, unknown>;
+  items?: Record<string, unknown>[];
+};
+
+export function ModuleActionsPanel({
+  moduleId,
+  revision,
+  actions,
+  enabled,
+  onUpdated,
+}: {
+  moduleId: string;
+  revision: string;
+  actions: ModuleAction[];
+  enabled: boolean;
+  onUpdated: () => Promise<void>;
+}) {
   const [inputs, setInputs] = useState<Record<string, Record<string, unknown>>>({});
-  const [results, setResults] = useState<Record<string, Result>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [confirm, setConfirm] = useState(false);
-  const action = actions.find((value) => value.id === selected) || actions[0];
-  if (!action) return null;
-  const fields = Object.entries(action.fields || {});
-  const valueOf = (key: string, field: ModuleField) => inputs[action.id]?.[key] ?? fieldInitial(field);
-  const columns = Object.entries(action.columns || {}).filter(([key]) => !action.fields?.[key]?.secret && action.fields?.[key]?.type !== "password");
-  const rows = results[action.id]?.items || (results[action.id]?.values ? [results[action.id].values!] : []);
+  const [busyAction, setBusyAction] = useState("");
+  const [confirmAction, setConfirmAction] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [results, setResults] = useState<Record<string, ActionResult>>({});
+
+  if (actions.length === 0) return null;
+
+  const hasFieldActions = actions.some((item) => visibleFields(item.fields).length > 0);
+  const display = (value: unknown) =>
+    typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+      ? String(value)
+      : value == null
+        ? ""
+        : JSON.stringify(value);
+
+  async function run(action: ModuleAction) {
+    const fields = visibleFields(action.fields);
+    const values = inputs[action.id] ?? {};
+    for (const [key, field] of fields) {
+      const val = values[key] ?? fieldInitial(field);
+      if (field.required && (val === "" || val === undefined || val === null)) {
+        setErrors((current) => ({ ...current, [action.id]: `请填写${field.label || key}。` }));
+        return;
+      }
+    }
+    if (action.confirmation && confirmAction !== action.id) {
+      setConfirmAction(action.id);
+      return;
+    }
+    setBusyAction(action.id);
+    setErrors((current) => ({ ...current, [action.id]: "" }));
+    try {
+      const payload = Object.fromEntries(
+        fields.map(([key, field]) => [key, fieldValue(field, values[key] ?? fieldInitial(field))]),
+      );
+      const result = await apiFetch<ActionResult>(
+        `/api/v1/admin/modules/${encodeURIComponent(moduleId)}/actions/${encodeURIComponent(action.id)}`,
+        { method: "POST", body: JSON.stringify({ revision, input: payload }) },
+      );
+      setResults((current) => ({ ...current, [action.id]: result }));
+      setInputs((current) => ({
+        ...current,
+        [action.id]: Object.fromEntries(
+          fields.map(([key, field]) => [key, field.secret || field.type === "password" ? "" : (values[key] ?? fieldInitial(field))]),
+        ),
+      }));
+      setConfirmAction("");
+      await onUpdated();
+    } catch (requestError) {
+      setErrors((current) => ({
+        ...current,
+        [action.id]: requestError instanceof Error ? requestError.message : "模块操作失败",
+      }));
+    } finally {
+      setBusyAction("");
+    }
+  }
+
   function chooseRow(row: Record<string, unknown>) {
     setInputs((current) => {
       const next = { ...current };
-      for (const target of actions) {
-        next[target.id] = { ...next[target.id] };
-        for (const [key, field] of Object.entries(target.fields || {})) if (row[key] !== undefined && !field.secret && field.type !== "password") next[target.id][key] = fieldInitial(field, row[key]);
+      for (const item of actions) {
+        const nextValues = { ...(next[item.id] ?? {}) };
+        for (const [key, field] of visibleFields(item.fields)) {
+          if (row[key] !== undefined) nextValues[key] = fieldInitial(field, row[key]);
+        }
+        next[item.id] = nextValues;
       }
       return next;
     });
-    setError(""); setConfirm(false);
+    setConfirmAction("");
   }
-  async function run(event: FormEvent) {
-    event.preventDefault(); setError("");
-    if (action.confirmation && !confirm) { setConfirm(true); return; }
-    setBusy(true);
-    try {
-      const input = Object.fromEntries(fields.map(([key, field]) => [key, fieldValue(field, valueOf(key, field))]));
-      const result = await apiFetch<Result>(`/api/v1/admin/modules/${encodeURIComponent(moduleId)}/actions/${encodeURIComponent(action.id)}`, { method: "POST", body: JSON.stringify({ revision, input }) });
-      setResults((current) => ({ ...current, [action.id]: result })); await onUpdated();
-    } catch (e) { setError(e instanceof SyntaxError ? "请检查 JSON 格式，列表需要使用方括号。" : e instanceof Error ? e.message : "操作失败，请刷新后重试"); }
-    finally {
-      setInputs((current) => ({ ...current, [action.id]: Object.fromEntries(fields.map(([key, field]) => [key, field.secret || field.type === "password" ? "" : current[action.id]?.[key] ?? fieldInitial(field)])) }));
-      setBusy(false); setConfirm(false);
-    }
-  }
-  return <section className="dashboard-panel"><h2>模块功能</h2><nav className="module-tabs" aria-label="可用模块操作">{actions.map((item) => <button type="button" className="ghost-button" aria-pressed={item.id === action.id} disabled={busy} key={item.id} onClick={() => { setSelected(item.id); setError(""); setConfirm(false); }}>{item.name}</button>)}</nav><form className="module-config-form" onSubmit={run}><h3>{action.name}</h3>{action.description && <p className="muted">{action.description}</p>}<fieldset disabled={busy || !enabled}>{fields.map(([key, field]) => <label key={key}>{field.label}<ModuleFieldInput field={field} value={valueOf(key, field)} required={field.required} onChange={(value) => { setConfirm(false); setInputs((current) => ({ ...current, [action.id]: { ...current[action.id], [key]: value } })); }} />{field.description && <small>{field.description}</small>}</label>)}{confirm && <p role="alert">{action.confirmation} 推荐先核对上方信息，再确认执行。</p>}<div className="table-actions"><button className="primary-button">{busy ? "正在处理…" : confirm ? "确认执行" : action.name}</button><button type="button" className="ghost-button" onClick={() => { setInputs((current) => ({ ...current, [action.id]: {} })); setConfirm(false); }}>清空填写</button></div></fieldset></form>{error && <p className="form-error" role="alert">{error}</p>}{results[action.id]?.message && <p className="form-success" role="status">{results[action.id].message}</p>}{rows.length > 0 && columns.length > 0 && <div className="table-wrap"><table className="management-table"><thead><tr>{columns.map(([key, label]) => <th key={key}>{label}</th>)}<th>填写操作</th></tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{columns.map(([key]) => <td key={key}>{display(row[key])}</td>)}<td><button type="button" className="ghost-button" disabled={busy} onClick={() => chooseRow(row)}>选择此项</button></td></tr>)}</tbody></table><p className="muted">选择后，在上方切换到需要的操作，核对后执行。</p></div>}</section>;
+
+  return (
+    <section className="dashboard-panel">
+      <h2>模块功能</h2>
+      <div className="module-action-list">
+        {actions.map((action) => {
+          const fields = visibleFields(action.fields);
+          const values = inputs[action.id] ?? {};
+          const result = results[action.id];
+          const rows = Array.isArray(result?.items)
+            ? result.items
+            : result?.values
+              ? [result.values]
+              : [];
+          const columns = Object.entries(action.columns ?? {});
+          const error = errors[action.id];
+          const isBusy = busyAction !== "";
+          const confirming = confirmAction === action.id;
+
+          return (
+            <article className="module-action-card" key={action.id}>
+              {fields.length > 0 ? (
+                <form
+                  className="module-config-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void run(action);
+                  }}
+                >
+                  <h3>{action.name}</h3>
+                  {action.description && <p className="muted">{action.description}</p>}
+                  <fieldset disabled={isBusy || !enabled}>
+                    {fields.map(([key, field]) => (
+                      <label key={key}>
+                        {field.label || key}
+                        <ModuleFieldInput
+                          field={field}
+                          required={field.required}
+                          value={values[key] ?? fieldInitial(field)}
+                          onChange={(value) =>
+                            setInputs((current) => ({
+                              ...current,
+                              [action.id]: { ...values, [key]: value },
+                            }))
+                          }
+                        />
+                        {field.description && <small>{field.description}</small>}
+                      </label>
+                    ))}
+                    {confirming && (
+                      <p className="form-error" role="alert">
+                        {action.confirmation} 推荐先核对上方信息，再确认执行。
+                      </p>
+                    )}
+                    <div className="table-actions">
+                      <button className="primary-button">
+                        {busyAction === action.id ? "正在处理…" : confirming ? "确认执行" : action.name}
+                      </button>
+                      {confirming && (
+                        <button type="button" className="ghost-button" onClick={() => setConfirmAction("")}>
+                          取消
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => {
+                          setInputs((current) => ({ ...current, [action.id]: {} }));
+                          setConfirmAction("");
+                        }}
+                      >
+                        清空填写
+                      </button>
+                    </div>
+                  </fieldset>
+                </form>
+              ) : (
+                <div className="module-action-row">
+                  <div className="module-action-info">
+                    <h3>{action.name}</h3>
+                    {action.description && <p className="muted">{action.description}</p>}
+                    {confirming && (
+                      <p className="form-error" role="alert">
+                        {action.confirmation}
+                      </p>
+                    )}
+                  </div>
+                  <div className="table-actions">
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={isBusy || !enabled}
+                      onClick={() => void run(action)}
+                    >
+                      {busyAction === action.id ? "正在处理…" : confirming ? "确认执行" : action.name}
+                    </button>
+                    {confirming && (
+                      <button type="button" className="ghost-button" disabled={isBusy} onClick={() => setConfirmAction("")}>
+                        取消
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {error && <p className="form-error" role="alert">{error}</p>}
+              {result?.message && <p className="form-success" role="status">{result.message}</p>}
+
+              {rows.length > 0 && columns.length > 0 && (
+                <div className="table-wrap">
+                  <table className="management-table">
+                    <thead>
+                      <tr>
+                        {columns.map(([key, label]) => (
+                          <th key={key}>{label}</th>
+                        ))}
+                        {hasFieldActions && <th>填写操作</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row, index) => (
+                        <tr key={index}>
+                          {columns.map(([key]) => (
+                            <td key={key}>{display(row[key])}</td>
+                          ))}
+                          {hasFieldActions && (
+                            <td>
+                              <button type="button" className="ghost-button" disabled={isBusy} onClick={() => chooseRow(row)}>
+                                选择此项
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {hasFieldActions && <p className="muted">选择后，将在上方对应表单中预填所选内容。</p>}
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
 }

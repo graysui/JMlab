@@ -1,7 +1,10 @@
-export type ModuleField = { type: string; label: string; description?: string; secret?: boolean; required?: boolean; default?: unknown; options?: Array<{ value: string; label: string }> };
+export type ModuleField = { type: string; label: string; description?: string; secret?: boolean; required?: boolean; default?: unknown; order?: number; hidden?: boolean; options?: Array<{ value: string; label: string }> };
+export function visibleFields(schema: Record<string, ModuleField> = {}) {
+  return Object.entries(schema).filter(([, field]) => !field.hidden).sort(([, a], [, b]) => (a.order ?? 0) - (b.order ?? 0));
+}
 export function fieldInitial(field: ModuleField, value?: unknown): unknown {
   if (field.secret || field.type === "password") return "";
-  const initial = value ?? field.default;
+  const initial = value === "" && field.type === "string" && field.default !== undefined ? field.default : value ?? field.default;
   if (field.type === "json") return initial == null ? "" : JSON.stringify(initial, null, 2);
   return initial ?? (field.type === "boolean" ? false : "");
 }

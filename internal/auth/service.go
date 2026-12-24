@@ -222,10 +222,14 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	session, token, err := s.AuthenticateCredentials(r.Context(), input.Username, input.Password, input.ClientName, input.DeviceID)
 	if errors.Is(err, ErrInvalidCredentials) {
 		s.recordLoginFailure(clientIP(r))
+		failMeta, _ := json.Marshal(map[string]any{"username": strings.TrimSpace(input.Username), "errorMessage": "用户名或密码错误"})
+		s.store.Audit(r.Context(), "", "login", "session", "", middleware.GetReqID(r.Context()), "failed", string(failMeta))
 		writeError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误")
 		return
 	}
 	if errors.Is(err, ErrDisabled) {
+		failMeta, _ := json.Marshal(map[string]any{"username": strings.TrimSpace(input.Username), "errorMessage": "用户已禁用"})
+		s.store.Audit(r.Context(), "", "login", "session", "", middleware.GetReqID(r.Context()), "failed", string(failMeta))
 		writeError(w, r, http.StatusUnauthorized, "USER_DISABLED", "用户已禁用")
 		return
 	}
@@ -234,6 +238,8 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.resetLoginFailures(clientIP(r))
+	loginMeta, _ := json.Marshal(map[string]any{"username": session.User.Username, "clientName": strings.TrimSpace(input.ClientName)})
+	s.store.Audit(r.Context(), session.User.ID, "login", "session", session.ID, middleware.GetReqID(r.Context()), "success", string(loginMeta))
 	s.setSessionCookie(w, token)
 	writeJSON(w, http.StatusOK, map[string]any{"accessToken": token, "tokenType": "Bearer", "expiresAt": session.ExpiresAt.Format(time.RFC3339), "csrfToken": csrfToken(s.cfg.MasterKey, token), "user": session.User, "session": map[string]any{"id": session.ID, "clientName": session.ClientName, "deviceId": session.DeviceID, "expiresAt": session.ExpiresAt.Format(time.RFC3339)}})
 }
