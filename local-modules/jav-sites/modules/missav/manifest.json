@@ -1,0 +1,231 @@
+{
+  "id": "jav-missav",
+  "name": "MissAV",
+  "version": "0.1.0",
+  "description": "MissAV 复合模块：提供今日热门、本周热门、最近更新、最新上市、中文字幕、无码流出与无码分类榜单、搜索详情及最高清晰度 HLS 播放源。",
+  "author": "local",
+  "type": "composite",
+  "supportedItemTypes": [
+    "movie"
+  ],
+  "transport": {
+    "type": "http"
+  },
+  "runtime": {
+    "os": "linux",
+    "arch": "amd64",
+    "executable": "bin/provider"
+  },
+  "configSchema": {
+    "missavMirror": {
+      "type": "string",
+      "label": "MissAV 镜像域名",
+      "description": "按优先级用逗号分隔，例如 missav.ai,missav.ws。留空使用默认值，仅填写主机名。",
+      "required": false,
+      "secret": false,
+      "default": "missav.ai,missav.ws,missav123.com,missav.live",
+      "order": 10
+    },
+    "upstreamProxy": {
+      "type": "string",
+      "label": "上游代理（可选）",
+      "description": "支持 http、https、socks5。仅用于本模块访问 MissAV 页面与清单解析；宿主拉取视频流和下载海报时不使用该代理。",
+      "required": false,
+      "secret": false,
+      "order": 20
+    },
+    "streamTtlMinutes": {
+      "type": "number",
+      "label": "流地址缓存时长（分钟）",
+      "description": "宿主在这段时间内复用已解析的最高清晰度播放地址，到期后自动重取。最小 1，默认 120。",
+      "required": false,
+      "secret": false,
+      "default": 120,
+      "order": 30
+    }
+  },
+  "actions": [
+    {
+      "id": "check",
+      "name": "检查连接",
+      "description": "检查 MissAV 镜像连通性，并抽样验证 1 部作品的详情与最高清晰度流解析。",
+      "readOnly": true,
+      "columns": {
+        "item": "检查项",
+        "status": "结果",
+        "detail": "说明"
+      }
+    },
+    {
+      "id": "logs",
+      "name": "查看模块日志",
+      "description": "最近 200 条脱敏请求记录（不含代理凭据、请求头、响应正文或完整签名视频地址）。",
+      "readOnly": true,
+      "columns": {
+        "time": "时间",
+        "event": "类型",
+        "site": "站点",
+        "host": "主机",
+        "status": "状态码",
+        "durationMs": "耗时 ms",
+        "outcome": "结果",
+        "retrySeconds": "冷却秒数",
+        "code": "标识"
+      }
+    }
+  ],
+  "rankings": [
+    {
+      "id": "today-hot",
+      "name": "MissAV 今日热门",
+      "periods": [
+        { "value": "all", "label": "全部" }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "weekly-hot",
+      "name": "MissAV 本周热门",
+      "periods": [
+        { "value": "all", "label": "全部" }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "new",
+      "name": "MissAV 最近更新",
+      "periods": [
+        { "value": "all", "label": "全部" }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "release",
+      "name": "MissAV 最新上市",
+      "periods": [
+        { "value": "all", "label": "全部" }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "chinese-subtitle",
+      "name": "MissAV 中文字幕",
+      "periods": [
+        { "value": "all", "label": "全部" }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "uncensored-leak",
+      "name": "MissAV 无码流出",
+      "periods": [
+        { "value": "all", "label": "全部" }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "uncensored",
+      "name": "MissAV 无码",
+      "periods": [
+        { "value": "all", "label": "全部" }
+      ],
+      "maxPages": 2
+    }
+  ],
+  "libraryTemplates": [
+    {
+      "id": "missav-today-hot",
+      "name": "MissAV 今日热门",
+      "description": "同步自 MissAV 今日热门分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": { "field": "createdAt", "direction": "desc" },
+      "rankingScopes": [
+        { "id": "all", "name": "全部", "rankingType": "today-hot", "rankingPeriod": "all" }
+      ]
+    },
+    {
+      "id": "missav-weekly-hot",
+      "name": "MissAV 本周热门",
+      "description": "同步自 MissAV 本周热门分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": { "field": "createdAt", "direction": "desc" },
+      "rankingScopes": [
+        { "id": "all", "name": "全部", "rankingType": "weekly-hot", "rankingPeriod": "all" }
+      ]
+    },
+    {
+      "id": "missav-new",
+      "name": "MissAV 最近更新",
+      "description": "同步自 MissAV 最近更新分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": { "field": "createdAt", "direction": "desc" },
+      "rankingScopes": [
+        { "id": "all", "name": "全部", "rankingType": "new", "rankingPeriod": "all" }
+      ]
+    },
+    {
+      "id": "missav-release",
+      "name": "MissAV 最新上市",
+      "description": "同步自 MissAV 最新上市分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": { "field": "createdAt", "direction": "desc" },
+      "rankingScopes": [
+        { "id": "all", "name": "全部", "rankingType": "release", "rankingPeriod": "all" }
+      ]
+    },
+    {
+      "id": "missav-chinese-subtitle",
+      "name": "MissAV 中文字幕",
+      "description": "同步自 MissAV 中文字幕分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": { "field": "createdAt", "direction": "desc" },
+      "rankingScopes": [
+        { "id": "all", "name": "全部", "rankingType": "chinese-subtitle", "rankingPeriod": "all" }
+      ]
+    },
+    {
+      "id": "missav-uncensored-leak",
+      "name": "MissAV 无码流出",
+      "description": "同步自 MissAV 无码流出分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": { "field": "createdAt", "direction": "desc" },
+      "rankingScopes": [
+        { "id": "all", "name": "全部", "rankingType": "uncensored-leak", "rankingPeriod": "all" }
+      ]
+    },
+    {
+      "id": "missav-uncensored",
+      "name": "MissAV 无码",
+      "description": "同步自 MissAV 无码分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": { "field": "createdAt", "direction": "desc" },
+      "rankingScopes": [
+        { "id": "all", "name": "全部", "rankingType": "uncensored", "rankingPeriod": "all" }
+      ]
+    }
+  ],
+  "settingsUI": {
+    "hideMediaAccess": true
+  }
+}

@@ -1,0 +1,289 @@
+{
+  "id": "javdb-jav-streams",
+  "name": "JavDB 榜单与多源视频",
+  "version": "0.2.1",
+  "description": "JavDB 有码榜单（日榜、周榜、月榜、Top250）作为信息来源，按番号匹配 Jable 与 MissAV 的播放源，中文字幕优先。",
+  "author": "local",
+  "type": "composite",
+  "supportedItemTypes": [
+    "movie"
+  ],
+  "transport": {
+    "type": "http"
+  },
+  "runtime": {
+    "os": "linux",
+    "arch": "amd64",
+    "executable": "bin/provider"
+  },
+  "configSchema": {
+    "javdbHost": {
+      "type": "string",
+      "label": "JavDB 接口地址",
+      "description": "JavDB App 接口的主机，必须是 https 地址。默认值未经确认一定可用，不可用时请换成其他可用的接口主机。",
+      "required": false,
+      "secret": false,
+      "default": "https://apidd.czssdgz.com",
+      "order": 10
+    },
+    "javdbUsername": {
+      "type": "string",
+      "label": "JavDB 用户名",
+      "description": "JavDB 榜单（含日/周/月榜及 Top250）可能需要登录。填写后点击密码附近的「登录 JavDB」，将先保存再登录。",
+      "required": false,
+      "secret": false,
+      "order": 40
+    },
+    "javdbPassword": {
+      "type": "password",
+      "label": "JavDB 密码",
+      "description": "不回显。留空表示保留已保存的密码。",
+      "required": false,
+      "secret": true,
+      "order": 50
+    },
+    "sessionToken": {
+      "type": "password",
+      "label": "JavDB 登录凭据",
+      "description": "由“登录 JavDB”操作自动保存，无需手动填写。",
+      "required": false,
+      "secret": true,
+      "hidden": true
+    },
+    "streamTtlMinutes": {
+      "type": "number",
+      "label": "流地址缓存时长（分钟）",
+      "description": "宿主在这段时间内复用已解析的播放地址，到期后重新获取。上游地址可能更早失效，失效时播放会失败，直到到期后重新解析。最小 1。",
+      "required": false,
+      "secret": false,
+      "default": 120,
+      "order": 70
+    },
+    "jableMirror": {
+      "type": "string",
+      "label": "Jable 镜像域名",
+      "description": "按优先级用逗号分隔，例如 jable.tv,fs1.app。留空使用默认值。只能填写主机名。",
+      "required": false,
+      "secret": false,
+      "order": 20,
+      "default": "jable.tv,fs1.app"
+    },
+    "missavMirror": {
+      "type": "string",
+      "label": "MissAV 镜像域名",
+      "description": "按优先级用逗号分隔，例如 missav.ai,missav.ws。留空使用默认值。只能填写主机名。",
+      "required": false,
+      "secret": false,
+      "order": 30,
+      "default": "missav.ai,missav.ws,missav123.com,missav.live"
+    },
+    "upstreamProxy": {
+      "type": "string",
+      "label": "上游代理（高级）",
+      "description": "可选，支持 http、https、socks5。只用于本模块访问 JavDB、Jable、MissAV 的页面请求；宿主拉取视频流时不使用该代理。",
+      "required": false,
+      "secret": false,
+      "order": 60
+    },
+    "signClientId": {
+      "type": "string",
+      "label": "签名客户端标识（高级）",
+      "description": "JavDB 接口签名常量。接口返回“无效的签名”时，需要按最新版本更新。留空使用默认值。",
+      "required": false,
+      "secret": false,
+      "hidden": true
+    },
+    "signSalt": {
+      "type": "password",
+      "label": "签名密钥（高级）",
+      "description": "JavDB 接口签名常量。留空使用默认值，不回显。",
+      "required": false,
+      "secret": true,
+      "hidden": true
+    },
+    "userAgent": {
+      "type": "string",
+      "label": "请求标识 User-Agent（高级）",
+      "description": "留空使用默认值。",
+      "required": false,
+      "secret": false,
+      "hidden": true
+    },
+    "appVersion": {
+      "type": "string",
+      "label": "App 版本（高级）",
+      "description": "留空使用默认值 1.9.28。",
+      "required": false,
+      "secret": false,
+      "hidden": true
+    }
+  },
+  "actions": [
+    {
+      "id": "login",
+      "name": "登录 JavDB",
+      "description": "保存当前用户名和密码后登录。JavDB 同一时间只允许一个会话，会使手机 App 的会话失效；不会自动重登。",
+      "columns": {
+        "status": "状态"
+      },
+      "afterField": "javdbPassword"
+    },
+    {
+      "id": "check",
+      "name": "检查连接",
+      "description": "检查 JavDB 接口与签名、登录状态，以及 Jable、MissAV 是否可访问。",
+      "readOnly": true,
+      "columns": {
+        "item": "检查项",
+        "status": "结果",
+        "detail": "说明"
+      }
+    },
+    {
+      "id": "logs",
+      "name": "查看模块日志",
+      "description": "最近 200 条请求与找源记录；不包含密码、登录凭据、请求头或视频地址。",
+      "readOnly": true,
+      "columns": {
+        "time": "时间",
+        "event": "类型",
+        "site": "站点",
+        "host": "主机",
+        "status": "状态码",
+        "durationMs": "耗时 ms",
+        "outcome": "结果",
+        "retrySeconds": "冷却秒数",
+        "code": "编号"
+      }
+    }
+  ],
+  "rankings": [
+    {
+      "id": "censored",
+      "name": "JavDB 有码榜单",
+      "periods": [
+        {
+          "value": "daily",
+          "label": "日榜"
+        },
+        {
+          "value": "weekly",
+          "label": "周榜"
+        },
+        {
+          "value": "monthly",
+          "label": "月榜"
+        }
+      ],
+      "maxPages": 1
+    },
+    {
+      "id": "top250",
+      "name": "JavDB Top250",
+      "periods": [
+        {
+          "value": "all",
+          "label": "总榜"
+        }
+      ],
+      "maxPages": 10
+    }
+  ],
+  "libraryTemplates": [
+    {
+      "id": "javdb-daily",
+      "name": "JavDB 日榜（有可播放源）",
+      "description": "JavDB 有码日榜中已入库、且有可播放源的内容。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {
+        "hasPlayableSource": true
+      },
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "daily",
+          "name": "日榜",
+          "rankingType": "censored",
+          "rankingPeriod": "daily"
+        }
+      ]
+    },
+    {
+      "id": "javdb-weekly",
+      "name": "JavDB 周榜（有可播放源）",
+      "description": "JavDB 有码周榜中已入库、且有可播放源的内容。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {
+        "hasPlayableSource": true
+      },
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "weekly",
+          "name": "周榜",
+          "rankingType": "censored",
+          "rankingPeriod": "weekly"
+        }
+      ]
+    },
+    {
+      "id": "javdb-monthly",
+      "name": "JavDB 月榜（有可播放源）",
+      "description": "JavDB 有码月榜中已入库、且有可播放源的内容。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {
+        "hasPlayableSource": true
+      },
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "monthly",
+          "name": "月榜",
+          "rankingType": "censored",
+          "rankingPeriod": "monthly"
+        }
+      ]
+    },
+    {
+      "id": "javdb-top250",
+      "name": "JavDB Top250（有可播放源）",
+      "description": "JavDB Top250 中已入库、且有可播放源的内容。需要先登录 JavDB。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {
+        "hasPlayableSource": true
+      },
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "top250",
+          "name": "Top250",
+          "rankingType": "top250",
+          "rankingPeriod": "all"
+        }
+      ]
+    }
+  ],
+  "settingsUI": {
+    "hideMediaAccess": true
+  }
+}
