@@ -1,0 +1,42 @@
+{
+  "id": "demo-catalog",
+  "name": "Archive 演示目录（学习模块）",
+  "version": "0.2.0",
+  "description": "学习用复合模块：以 Internet Archive 公开 API 为真实数据源，演示分类榜单、搜索、详情、多文件候选与直连播放。",
+  "author": "local",
+  "type": "composite",
+  "supportedItemTypes": ["movie"],
+  "transport": {"type": "http"},
+  "runtime": {"os": "linux", "arch": "amd64", "executable": "bin/provider"},
+  "configSchema": {
+    "streamTtlMinutes": {
+      "type": "number",
+      "label": "流地址缓存时长（分钟）",
+      "description": "宿主在这段时间内复用已解析的直连播放地址。最小 1，默认 120。",
+      "required": false,
+      "secret": false,
+      "default": 120,
+      "order": 10
+    }
+  },
+  "actions": [
+    {"id": "check", "name": "检查连接", "description": "检查 Internet Archive 搜索与详情接口。", "readOnly": true,
+     "columns": {"item": "检查项", "status": "结果", "detail": "说明"}},
+    {"id": "logs", "name": "查看模块日志", "description": "最近 200 条脱敏请求记录。", "readOnly": true,
+     "columns": {"time": "时间", "event": "类型", "site": "站点", "host": "主机", "status": "状态码", "durationMs": "耗时 ms", "outcome": "结果", "retrySeconds": "冷却秒数", "code": "标识"}}
+  ],
+  "rankings": [
+    {"id": "popular", "name": "Archive 热门电影", "periods": [{"value": "all", "label": "全部"}], "maxPages": 1},
+    {"id": "classic", "name": "Archive 经典老片", "periods": [{"value": "all", "label": "全部"}], "maxPages": 1},
+    {"id": "animation", "name": "Archive 动画", "periods": [{"value": "all", "label": "全部"}], "maxPages": 1}
+  ],
+  "libraryTemplates": [
+    {"id": "archive-popular", "name": "Archive 热门电影", "description": "同步自 Internet Archive 热门电影榜。", "itemType": "movie", "scope": "metadata", "isAdult": false, "filter": {}, "sort": {"field": "createdAt", "direction": "desc"},
+     "rankingScopes": [{"id": "all", "name": "全部", "rankingType": "popular", "rankingPeriod": "all"}]},
+    {"id": "archive-classic", "name": "Archive 经典老片", "description": "同步自 Internet Archive 经典老片榜。", "itemType": "movie", "scope": "metadata", "isAdult": false, "filter": {}, "sort": {"field": "createdAt", "direction": "desc"},
+     "rankingScopes": [{"id": "all", "name": "全部", "rankingType": "classic", "rankingPeriod": "all"}]},
+    {"id": "archive-animation", "name": "Archive 动画", "description": "同步自 Internet Archive 动画榜。", "itemType": "movie", "scope": "metadata", "isAdult": false, "filter": {}, "sort": {"field": "createdAt", "direction": "desc"},
+     "rankingScopes": [{"id": "all", "name": "全部", "rankingType": "animation", "rankingPeriod": "all"}]}
+  ],
+  "settingsUI": {"hideMediaAccess": true}
+}
