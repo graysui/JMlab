@@ -55,6 +55,7 @@ type Service struct {
 	retryWorkers     int
 	masterKey        []byte
 	publicURL        string
+	directStream     bool
 	httpClient       *http.Client
 	auditMu          sync.Mutex
 	auditCooldown    map[string]time.Time
@@ -151,7 +152,10 @@ type PlaybackResolution struct {
 	DirectPlay    bool                       `json:"directPlay"`
 	RequiresProxy bool                       `json:"requiresProxy"`
 	IsPreview     bool                       `json:"isPreview"`
-	Subtitles     []provider.Subtitle        `json:"subtitles,omitempty"`
+	// Headers carries upstream request headers in direct-stream mode so
+	// native clients can fetch the stream themselves. Empty when relaying.
+	Headers   map[string]string   `json:"headers,omitempty"`
+	Subtitles []provider.Subtitle `json:"subtitles,omitempty"`
 }
 
 type boundPlaybackToken struct {
@@ -185,6 +189,11 @@ func (s *Service) SetModuleRegistry(registry *module.Registry) { s.modules = reg
 func (s *Service) SetPublicURL(publicURL string) {
 	s.publicURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
 }
+
+// SetDirectStream enables direct-link playback: clients receive the
+// upstream stream URL and required headers instead of a relay URL on
+// this server, so media traffic does not pass through the host.
+func (s *Service) SetDirectStream(enabled bool) { s.directStream = enabled }
 
 // DiscoverItemSources asks enabled stream modules for candidates without changing media identity.
 func (s *Service) DiscoverItemSources(ctx context.Context, item catalog.Item) error {
@@ -1086,6 +1095,20 @@ func (s *Service) selectAndResolve(ctx context.Context, item catalog.Item, user 
 	if err != nil {
 		return PlaybackResolution{}, err
 	}
+	if s.directStream && !resolved.RequiresProxy {
+		return PlaybackResolution{
+			Media:         resolved.Media,
+			Source:        source.view(),
+			PlaybackURL:   resolved.URL,
+			Protocol:      resolved.Protocol,
+			ExpiresAt:     expiresAt.Format(time.RFC3339),
+			DirectPlay:    true,
+			RequiresProxy: false,
+			IsPreview:     resolved.IsPreview,
+			Headers:       resolved.Headers,
+			Subtitles:     s.subtitleTracks(source, resolved.Subtitles, item.ID, user.ID, expiresAt),
+		}, nil
+	}
 	token, err := s.encodePlaybackToken(source.ID, item.ID, user.ID, resolved.URL, expiresAt)
 	if err != nil {
 		return PlaybackResolution{}, err
@@ -1109,6 +1132,11 @@ func (s *Service) subtitleTracks(source sourceRecord, subtitles []provider.Subti
 		rawURL := strings.TrimSpace(subtitle.URL)
 		parsed, err := url.Parse(rawURL)
 		if err != nil || parsed.Hostname() == "" || s.validateUpstreamURL(source, rawURL) != nil {
+			continue
+		}
+		if s.directStream {
+			subtitle.URL = parsed.String()
+			tracks = append(tracks, subtitle)
 			continue
 		}
 		token, err := s.encodeResourceToken(source.ID, itemID, userID, parsed.String(), expiresAt)
@@ -2141,7 +2169,7 @@ func boolInt(value bool) int {
 }
 
 func (s *Service) jellyfinSources(ctx context.Context, item catalog.Item, user auth.User, selection PlaybackResolution, allowPreview bool) []map[string]any {
-	mediaSource := jellyfinMediaSource(selection.Source, selection.Protocol, selection.PlaybackURL, selection.Media, selection.Subtitles)
+	mediaSource := jellyfinMediaSource(selection.Source, selection.Protocol, selection.PlaybackURL, selection.Media, selection.Subtitles, selection.Headers)
 	mediaSourcesList := []map[string]any{mediaSource}
 	allSources, _ := s.listSourceRecords(ctx, item.ID)
 	for _, alt := range allSources {
@@ -2156,13 +2184,23 @@ func (s *Service) jellyfinSources(ctx context.Context, item catalog.Item, user a
 		if err != nil || ref.Revision != entry.Revision {
 			continue
 		}
-		altToken, err := s.encodePlaybackToken(alt.ID, item.ID, user.ID, "", tokenExpiry(alt.ExpiresAt))
-		if err != nil {
-			continue
+		altURL := ""
+		var altHeaders map[string]string
+		if s.directStream {
+			if upstream, err := s.sourceURL(alt); err == nil {
+				altURL = upstream
+				altHeaders, _ = s.sourceHeaders(alt)
+			}
 		}
-		altURL := s.playbackURL(item.ID, alt.Protocol, altToken)
+		if altURL == "" {
+			altToken, err := s.encodePlaybackToken(alt.ID, item.ID, user.ID, "", tokenExpiry(alt.ExpiresAt))
+			if err != nil {
+				continue
+			}
+			altURL = s.playbackURL(item.ID, alt.Protocol, altToken)
+		}
 		upstreamSubs := moduleResolution(module.ResolvedStream{Subtitles: ref.Subtitles}, alt.IsPreview).Subtitles
-		altMedia := jellyfinMediaSource(alt.view(), alt.Protocol, altURL, ref.Media, s.subtitleTracks(alt, upstreamSubs, item.ID, user.ID, tokenExpiry(alt.ExpiresAt)))
+		altMedia := jellyfinMediaSource(alt.view(), alt.Protocol, altURL, ref.Media, s.subtitleTracks(alt, upstreamSubs, item.ID, user.ID, tokenExpiry(alt.ExpiresAt)), altHeaders)
 		mediaSourcesList = append(mediaSourcesList, altMedia)
 	}
 

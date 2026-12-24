@@ -201,8 +201,8 @@ entities 每项支持 name、role、sourceId、providerIds、originalName、avat
   "streamUrl": "https://media.example.test/video.mp4",
   "protocol": "http",
   "requiredHeaders": {"Authorization": "module-managed-value"},
-  "directPlay": false,
-  "requiresProxy": true
+  "directPlay": true,
+  "requiresProxy": false
 }
 ```
 
@@ -228,8 +228,8 @@ MediaDescription 包含 container、durationSeconds、64 位 sizeBytes、bitRate
 模块只实现同一套 discover/resolve/probe，无须自己实现 Jellyfin。宿主的目录详情与 PlaybackInfo 共用播放服务、权限、模块状态、适用库和候选选择；电影、普通视频和单集可播放，剧集/季返回层级，需选择具体单集。
 
 - `GET/POST /Items/{itemID}/PlaybackInfo` 支持 MediaSourceId（SourceId 兼容）、Quality/Language、AllowPreview、PlaySessionId、StartTimeTicks、AudioStreamIndex/SubtitleStreamIndex 和 EnableDirectPlay/EnableDirectStream。查询参数优先；StartTimeTicks 非负，字幕 -1 表示关闭，不存在的轨道返回 400。默认只选择正片，不自动用预告片代替。
-- MediaSources 使用实际容器、时长/大小与声明轨道；各备选源分别使用自己的描述，不复制主源属性。外挂字幕转换为 External MediaStream，DeliveryUrl 是宿主的短期地址，认证头与上游地址不发给客户端。缺少 PlaySessionId 时生成。
-- 宿主提供中继、HTTP Range、HLS 清单/密钥/分片重写及外挂字幕；没有服务端转码、封装转换或内嵌字幕提取。SupportsTranscoding=false，不生成 TranscodingUrl；仅要求转码返回空来源和 NoCompatibleStream。客户端须支持容器与编码，轨道参数用于选择默认序号。
+- MediaSources 使用实际容器、时长/大小与声明轨道；各备选源分别使用自己的描述，不复制主源属性。外挂字幕转换为 External MediaStream，直连模式下 DeliveryUrl 为字幕原始地址，中继模式下为宿主的短期地址。缺少 PlaySessionId 时生成。
+- 直连模式下 MediaSources 的 Path/DirectStreamUrl 为上游地址并携带 RequiredHttpHeaders；中继模式下宿主提供 HTTP Range、HLS 清单/密钥/分片重写及外挂字幕；没有服务端转码、封装转换或内嵌字幕提取。SupportsTranscoding=false，不生成 TranscodingUrl；仅要求转码返回空来源和 NoCompatibleStream。客户端须支持容器与编码，轨道参数用于选择默认序号。
 - StartTimeTicks 用于请求校验；直接播放起点由客户端按时间 seek，宿主不将秒数猜成字节偏移，也不服务器裁切。Sessions/Playing、Progress、Stopped 写回当前用户状态；Resume 列出当前用户未完成且进度大于零的电影、视频与单集，默认最近播放优先，支持权限过滤和分页。
 - 视频与资源签名分类型，绑定用户、媒体、来源、模块注册版本和到期时间。匿名播放器可凭签名访问；已登录的其他用户不能借用。每次请求复核权限、范围、来源启停与模块版本。重新启用、改配置或替换实例使旧签名失效，客户端需重新请求 PlaybackInfo，用户进度保留。
 
@@ -242,7 +242,7 @@ MediaDescription 包含 container、durationSeconds、64 位 sizeBytes、bitRate
 - 媒体流模块也需实现 GET /api/v1/caps 并声明 supportsStreams=true，供热加载检查。
 - encryptedPayload 是模块不透明引用的字段名，可以是模块内部 JSON；宿主负责加密持久化，不回显给客户端。
 - 不向普通日志写入流地址、请求头、密码或 Token。
-- 需要认证头或私网访问的流设置为宿主中继；示例中的 directPlay 不能代替正式授权策略。
+- 模块流默认直连：宿主把流地址与 `requiredHeaders` 交给客户端（Jellyfin 为 `RequiredHttpHeaders`），视频流量不经宿主。需要宿主中继时（私网访问、客户端无法携带请求头、流地址绑定宿主 IP 等）在解析结果中设置 `requiresProxy: true`；管理员也可用 `JMLAB_DIRECT_STREAM=0` 全局切回中继。直连不绕过用户授权，播放前仍校验权限与适用库。
 - 管理员明确配置本地模块地址；私网媒体采用独立允许列表，不全局放开 SSRF。
 
 播放模块默认只允许公开 HTTPS 媒体。清单可增加独立的媒体授权（与模块 RPC 地址分开）：
@@ -254,7 +254,7 @@ MediaDescription 包含 container、durationSeconds、64 位 sizeBytes、bitRate
 }
 ```
 
-allowedOrigins 精确匹配协议、主机和端口，不能带路径、账号或查询参数。HTTP 需要明确授权，私网另需 allowPrivate；即使授权仍拒绝链路本地、云元数据等特殊网段。请求在拨号前校验并固定 DNS 解析结果，不使用环境代理；跨来源不会转发认证头。模块流始终经宿主中继，字幕及 HLS 子资源也使用绑定用户的短期地址。
+allowedOrigins 精确匹配协议、主机和端口，不能带路径、账号或查询参数。HTTP 需要明确授权，私网另需 allowPrivate；即使授权仍拒绝链路本地、云元数据等特殊网段。请求在拨号前校验并固定 DNS 解析结果，不使用环境代理；跨来源不会转发认证头。模块流默认直连上游，字幕同样下发原始地址；中继模式下字幕及 HLS 子资源使用绑定用户的短期地址。
 
 ## 主动探活与故障退避
 

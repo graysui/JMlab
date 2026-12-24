@@ -80,7 +80,7 @@ func moduleResolution(resolved module.ResolvedStream, preview bool) provider.Res
 	if protocol == "direct" {
 		protocol = "http"
 	}
-	result := provider.ResolvedStream{Media: resolved.Media, URL: resolved.StreamURL, Protocol: protocol, Headers: resolved.RequiredHeaders, DirectPlay: false, RequiresProxy: true, IsPreview: preview}
+	result := provider.ResolvedStream{Media: resolved.Media, URL: resolved.StreamURL, Protocol: protocol, Headers: resolved.RequiredHeaders, DirectPlay: !resolved.RequiresProxy, RequiresProxy: resolved.RequiresProxy, IsPreview: preview}
 	if resolved.ExpiresAt != nil {
 		result.ExpiresAt = resolved.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	}

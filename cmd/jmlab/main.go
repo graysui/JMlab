@@ -70,6 +70,7 @@ func main() {
 	playbackService := playback.NewService(database, authService, catalogService, cfg.MasterKey)
 	playbackService.SetModuleRegistry(moduleManager.Registry())
 	playbackService.SetPublicURL(cfg.PublicURL)
+	playbackService.SetDirectStream(cfg.DirectStream)
 	catalogService.SetSourceSeeder(playbackService.DiscoverItemSources)
 	jellyfinService := jellyfin.NewService(database, cfg, authService, catalogService, userDataService)
 	jellyfinService.SetImageService(imageService)

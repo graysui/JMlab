@@ -33,7 +33,7 @@
   "streamUrl": "https://media.example.test/movie.mp4",
   "protocol": "http", "requiredHeaders": {},
   "expiresAt": "2099-01-01T00:00:00Z",
-  "directPlay": false, "requiresProxy": true,
+  "directPlay": true, "requiresProxy": false,
   "media": {
     "container": "mp4", "durationSeconds": 7200, "sizeBytes": 17179869184,
     "tracks": [
@@ -47,7 +47,7 @@
 
 示例地址、到期时间和属性仅用于说明，必须替换为真实数据；没有到期信息可省略 `expiresAt`，但宿主会改用自己的默认复用时长，见下节。不要复制 `clientHeaders` 中任意 Authorization/Cookie 到上游；只使用实现明确需要的字段与可信配置。探测应有界、可取消，使用小范围 GET 或合适的轻量请求，不读取完整视频；上游不支持 HEAD 时不能仅据此判断媒体损坏。
 
-**`requiredHeaders` 是模块与上游之间唯一的请求头通道。** 宿主中继只带模块通过它给出的头（外加客户端的 `Range`），**不会补 `User-Agent`**，也不会把它交给 Jellyfin 客户端（`RequiredHttpHeaders` 恒为空）。上游若校验 UA、Referer 或 Origin，必须全部写进 `requiredHeaders`。实测某视频站的 CDN：Go 默认 UA + Referer + Origin 返回 403，浏览器 UA + Referer 才是 200，浏览器 UA 只带 Origin 也是 403。模块自己的冒烟脚本常常带着完整浏览器头，会掩盖这个问题，必须经宿主中继验证。宿主限制最多 12 个头、名称不含换行和连接控制字段、值不超过 4096 字节；跨来源（含重定向）时只有 `Accept`、`User-Agent`、`Referer`、`Origin` 会继续带上，Authorization 等只发往流地址所在来源。
+**`requiredHeaders` 是模块与上游之间唯一的请求头通道。** 模块流默认直连：宿主把流地址与 `requiredHeaders` 交给客户端，Jellyfin 客户端经 `RequiredHttpHeaders` 收到，**宿主不会补 `User-Agent`**。上游若校验 UA、Referer 或 Origin，必须全部写进 `requiredHeaders`。实测某视频站的 CDN：Go 默认 UA + Referer + Origin 返回 403，浏览器 UA + Referer 才是 200，浏览器 UA 只带 Origin 也是 403。模块自己的冒烟脚本常常带着完整浏览器头，会掩盖这个问题，必须用真实客户端直连验证；注意部分 CDN 拦截机房 IP，服务端直连 403 不代表用户家宽不能播。需要中继时解析结果设 `requiresProxy: true`，或管理员设 `JMLAB_DIRECT_STREAM=0`；中继时宿主只带 `requiredHeaders` 给出的头（外加客户端的 `Range`）。宿主限制最多 12 个头、名称不含换行和连接控制字段、值不超过 4096 字节；跨来源（含重定向）时只有 `Accept`、`User-Agent`、`Referer`、`Origin` 会继续带上，Authorization 等只发往流地址所在来源。
 
 ## 发现、解析与缓存的宿主时序
 
@@ -123,7 +123,7 @@
 - **不支持通配符**，`https://*.cdn.example` 和子域都不会通过；一旦声明，流、字幕和 HLS 子资源的所有地址都必须落在列表里。
 - 上游流域名固定时可以逐个列出；**流域名是每次解析都不同的动态子域**（某些站点同一天内就出现过五个不同子域）时无法穷举，只能依赖默认的公开 HTTPS 策略，也就是目标宿主必须包含上述修复。设计阶段就要判断上游属于哪一种：对同一内容多次解析、对不同内容各解析一次，统计出现过的流主机。
 
-模块流始终经过宿主中继，`directPlay` 不会绕过用户授权。宿主完成 Range、HLS 清单/密钥/分片与外挂字幕重写，不将原始认证头交给客户端。
+模块流默认直连上游，`directPlay` 不会绕过用户授权，播放前仍校验权限与适用库；客户端会收到上游地址与 `requiredHeaders`。中继模式下宿主完成 Range、HLS 清单/密钥/分片与外挂字幕重写。
 
 视频模块的 `libraryScope` 在宿主安装或更新接口中设置：
 

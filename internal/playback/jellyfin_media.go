@@ -51,12 +51,16 @@ func normalizeModuleMedia(resolved *module.ResolvedStream) error {
 	return nil
 }
 
-func jellyfinMediaSource(source SourceView, protocol, target string, media *provider.MediaDescription, subtitles []provider.Subtitle) map[string]any {
+func jellyfinMediaSource(source SourceView, protocol, target string, media *provider.MediaDescription, subtitles []provider.Subtitle, headers ...map[string]string) map[string]any {
+	requiredHeaders := map[string]string{}
+	if len(headers) > 0 && headers[0] != nil {
+		requiredHeaders = headers[0]
+	}
 	result := map[string]any{
 		"Id": source.ID, "Name": source.Label, "Path": target, "DirectStreamUrl": target,
 		"Protocol": "Http", "Type": "Default", "IsRemote": true,
 		"SupportsDirectPlay": true, "SupportsDirectStream": true, "SupportsTranscoding": false,
-		"RequiresOpening": false, "RequiresClosing": false, "RequiredHttpHeaders": map[string]string{},
+		"RequiresOpening": false, "RequiresClosing": false, "RequiredHttpHeaders": requiredHeaders,
 	}
 	if protocol == "hls" {
 		result["Container"] = "m3u8"

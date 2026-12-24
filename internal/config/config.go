@@ -35,6 +35,10 @@ type Config struct {
 	Environment            string
 	LogLevel               string
 	ShutdownTimeout        time.Duration
+	// DirectStream makes playback hand the upstream stream URL and its
+	// required headers to the client instead of relaying media through
+	// this server. On by default; set JMLAB_DIRECT_STREAM=0 to relay.
+	DirectStream bool
 }
 
 func Load() (Config, error) {
@@ -59,6 +63,7 @@ func Load() (Config, error) {
 		Environment:            valueOrDefault("JMLAB_ENV", defaultEnvironment),
 		LogLevel:               strings.ToUpper(valueOrDefault("JMLAB_LOG_LEVEL", defaultLogLevel)),
 		ShutdownTimeout:        defaultShutdownTimeout,
+		DirectStream:           boolEnvironmentDefault("JMLAB_DIRECT_STREAM", true),
 	}
 	if raw := strings.TrimSpace(environment("JMLAB_SHUTDOWN_TIMEOUT")); raw != "" {
 		duration, err := time.ParseDuration(raw)
@@ -152,6 +157,17 @@ func (c Config) EnsureDirectories() error {
 		}
 	}
 	return nil
+}
+
+func boolEnvironmentDefault(name string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(environment(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func valueOrDefault(name, fallback string) string {

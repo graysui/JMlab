@@ -343,8 +343,8 @@ func (r *Runtime) Resolve(ctx context.Context, req jmlab.ResolveRequest) (jmlab.
 		Protocol:        "hls",
 		RequiredHeaders: best.Headers,
 		ExpiresAt:       expiresAt.UTC().Format(time.RFC3339),
-		DirectPlay:      false,
-		RequiresProxy:   true,
+		DirectPlay:      true,
+		RequiresProxy:   false,
 	}, nil
 }
 

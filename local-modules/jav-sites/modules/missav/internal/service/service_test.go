@@ -147,7 +147,7 @@ func TestRankingsPaginationDetailFallbackAndZeroExtraDiscover(t *testing.T) {
 		CandidateID:      cand.CandidateID,
 		EncryptedPayload: cand.EncryptedPayload,
 	})
-	if err != nil || resolved.StreamURL != "https://surrit.com/u1/1080p/video.m3u8" || resolved.Protocol != "hls" || !resolved.RequiresProxy {
+	if err != nil || resolved.StreamURL != "https://surrit.com/u1/1080p/video.m3u8" || resolved.Protocol != "hls" || resolved.RequiresProxy || !resolved.DirectPlay {
 		t.Fatalf("resolve 异常: %+v err=%v", resolved, err)
 	}
 	if resolved.RequiredHeaders["User-Agent"] != httpx.ChromeUA || resolved.RequiredHeaders["Referer"] != "https://missav.ai/" {
