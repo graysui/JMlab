@@ -1,0 +1,244 @@
+{
+  "id": "jav-jable",
+  "name": "Jable",
+  "version": "0.1.0",
+  "description": "Jable 复合模块：提供热门、最近更新、最新上市、中文字幕与无码分类榜单、搜索详情及直连 HLS 播放源。",
+  "author": "local",
+  "type": "composite",
+  "supportedItemTypes": [
+    "movie"
+  ],
+  "transport": {
+    "type": "http"
+  },
+  "runtime": {
+    "os": "linux",
+    "arch": "amd64",
+    "executable": "bin/provider"
+  },
+  "configSchema": {
+    "jableMirror": {
+      "type": "string",
+      "label": "Jable 镜像域名",
+      "description": "按优先级用逗号分隔，例如 jable.tv,fs1.app。留空使用默认值，仅填写主机名。",
+      "required": false,
+      "secret": false,
+      "default": "jable.tv,fs1.app",
+      "order": 10
+    },
+    "upstreamProxy": {
+      "type": "string",
+      "label": "上游代理（可选）",
+      "description": "支持 http、https、socks5。仅用于本模块访问 Jable 页面；客户端直连视频流不使用该代理。",
+      "required": false,
+      "secret": false,
+      "order": 20
+    },
+    "streamTtlMinutes": {
+      "type": "number",
+      "label": "流地址缓存时长（分钟）",
+      "description": "宿主在这段时间内复用已解析的直连播放地址，到期后自动重取。最小 1，默认 120。",
+      "required": false,
+      "secret": false,
+      "default": 120,
+      "order": 30
+    }
+  },
+  "actions": [
+    {
+      "id": "check",
+      "name": "检查连接",
+      "description": "检查 Jable 镜像连通性，并抽样验证 1 部作品的详情与直连流解析。",
+      "readOnly": true,
+      "columns": {
+        "item": "检查项",
+        "status": "结果",
+        "detail": "说明"
+      }
+    },
+    {
+      "id": "logs",
+      "name": "查看模块日志",
+      "description": "最近 200 条脱敏请求记录（不含代理凭据、请求头、响应正文或完整签名视频地址）。",
+      "readOnly": true,
+      "columns": {
+        "time": "时间",
+        "event": "类型",
+        "site": "站点",
+        "host": "主机",
+        "status": "状态码",
+        "durationMs": "耗时 ms",
+        "outcome": "结果",
+        "retrySeconds": "冷却秒数",
+        "code": "标识"
+      }
+    }
+  ],
+  "rankings": [
+    {
+      "id": "hot",
+      "name": "Jable 热门",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "latest-updates",
+      "name": "Jable 最近更新",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "new-release",
+      "name": "Jable 最新上市",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "chinese-subtitle",
+      "name": "Jable 中文字幕",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "uncensored",
+      "name": "Jable 无码",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    }
+  ],
+  "libraryTemplates": [
+    {
+      "id": "jable-hot",
+      "name": "Jable 热门",
+      "description": "同步自 Jable 热门 分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "hot",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "jable-latest-updates",
+      "name": "Jable 最近更新",
+      "description": "同步自 Jable 最近更新 分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "latest-updates",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "jable-new-release",
+      "name": "Jable 最新上市",
+      "description": "同步自 Jable 最新上市 分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "new-release",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "jable-chinese-subtitle",
+      "name": "Jable 中文字幕",
+      "description": "同步自 Jable 中文字幕 分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "chinese-subtitle",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "jable-uncensored",
+      "name": "Jable 无码",
+      "description": "同步自 Jable 无码 分类的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": true,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "uncensored",
+          "rankingPeriod": "all"
+        }
+      ]
+    }
+  ],
+  "settingsUI": {
+    "hideMediaAccess": true
+  }
+}
