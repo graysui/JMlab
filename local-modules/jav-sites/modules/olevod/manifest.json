@@ -1,0 +1,331 @@
+{
+  "id": "olevod",
+  "name": "欧乐影院",
+  "version": "0.1.0",
+  "description": "欧乐影院（Olevod）复合模块：参考 olevod-tv-app 的接口实现分类榜单、搜索、详情、选集与直连 HLS 播放源，覆盖电影、连续剧、综艺、动漫、短剧与 VIP 分类，当前仅支持公开片源。",
+  "author": "local",
+  "type": "composite",
+  "supportedItemTypes": [
+    "movie"
+  ],
+  "transport": {
+    "type": "http"
+  },
+  "runtime": {
+    "os": "linux",
+    "arch": "amd64",
+    "executable": "bin/provider"
+  },
+  "configSchema": {
+    "upstreamProxy": {
+      "type": "string",
+      "label": "上游代理（可选）",
+      "description": "支持 http、https、socks5。仅用于本模块访问欧乐接口；客户端直连视频流不使用该代理。",
+      "required": false,
+      "secret": false,
+      "order": 10
+    },
+    "streamTtlMinutes": {
+      "type": "number",
+      "label": "流地址缓存时长（分钟）",
+      "description": "宿主在这段时间内复用已解析的直连播放地址，到期后自动重取。最小 1，默认 120。",
+      "required": false,
+      "secret": false,
+      "default": 120,
+      "order": 20
+    }
+  },
+  "actions": [
+    {
+      "id": "check",
+      "name": "检查连接",
+      "description": "检查欧乐目录接口、电影热播列表，并抽样验证 1 部影片的详情与公开流解析。",
+      "readOnly": true,
+      "columns": {
+        "item": "检查项",
+        "status": "结果",
+        "detail": "说明"
+      }
+    },
+    {
+      "id": "logs",
+      "name": "查看模块日志",
+      "description": "最近 200 条脱敏请求记录（不含代理凭据、请求头、响应正文或完整签名视频地址）。",
+      "readOnly": true,
+      "columns": {
+        "time": "时间",
+        "event": "类型",
+        "site": "站点",
+        "host": "主机",
+        "status": "状态码",
+        "durationMs": "耗时 ms",
+        "outcome": "结果",
+        "retrySeconds": "冷却秒数",
+        "code": "标识"
+      }
+    }
+  ],
+  "rankings": [
+    {
+      "id": "movie-hot",
+      "name": "欧乐电影热播",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "movie-new",
+      "name": "欧乐电影最新",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "movie-score",
+      "name": "欧乐电影高分",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "series-new",
+      "name": "欧乐连续剧最新",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "variety-new",
+      "name": "欧乐综艺最新",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "anime-new",
+      "name": "欧乐动漫最新",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "vip-new",
+      "name": "欧乐 VIP 蓝光",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    },
+    {
+      "id": "short-new",
+      "name": "欧乐短剧最新",
+      "periods": [
+        {
+          "value": "all",
+          "label": "全部"
+        }
+      ],
+      "maxPages": 2
+    }
+  ],
+  "libraryTemplates": [
+    {
+      "id": "olevod-movie-hot",
+      "name": "欧乐电影热播",
+      "description": "同步自电影热播榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "movie-hot",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "olevod-movie-new",
+      "name": "欧乐电影最新",
+      "description": "同步自电影最新榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "movie-new",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "olevod-movie-score",
+      "name": "欧乐电影高分",
+      "description": "同步自电影高分榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "movie-score",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "olevod-series-new",
+      "name": "欧乐连续剧最新",
+      "description": "同步自连续剧最新榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "series-new",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "olevod-variety-new",
+      "name": "欧乐综艺最新",
+      "description": "同步自综艺最新榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "variety-new",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "olevod-anime-new",
+      "name": "欧乐动漫最新",
+      "description": "同步自动漫最新榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "anime-new",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "olevod-vip-new",
+      "name": "欧乐 VIP 蓝光",
+      "description": "同步自VIP 蓝光榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "vip-new",
+          "rankingPeriod": "all"
+        }
+      ]
+    },
+    {
+      "id": "olevod-short-new",
+      "name": "欧乐短剧最新",
+      "description": "同步自短剧最新榜单的作品。",
+      "itemType": "movie",
+      "scope": "metadata",
+      "isAdult": false,
+      "filter": {},
+      "sort": {
+        "field": "createdAt",
+        "direction": "desc"
+      },
+      "rankingScopes": [
+        {
+          "id": "all",
+          "name": "全部",
+          "rankingType": "short-new",
+          "rankingPeriod": "all"
+        }
+      ]
+    }
+  ],
+  "settingsUI": {
+    "hideMediaAccess": true
+  }
+}
